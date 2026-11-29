@@ -72,7 +72,22 @@ jobs:
             printf '\nCONFIG_KSU=y\n' >> arch/arm64/configs/gki_defconfig
           grep -qxF 'CONFIG_KSU_SUSFS=y' arch/arm64/configs/gki_defconfig || \
             printf 'CONFIG_KSU_SUSFS=y\n' >> arch/arm64/configs/gki_defconfig
-          git add drivers/Makefile drivers/Kconfig fs/Makefile \
+          # The personal import retained kernel/include/uapi -> ../../uapi,
+          # but omitted that external UAPI directory. Restore the matching
+          # official SukiSU Nova headers from a pinned, pre-import revision.
+          git init /tmp/sukisu-nova
+          git -C /tmp/sukisu-nova remote add origin \
+            https://github.com/SukiSU-Nova/SukiSU-Nova.git
+          git -C /tmp/sukisu-nova fetch --depth=1 origin \
+            080ba098902c1ea8f09748536f9d920329e2f7ce
+          mkdir -p drivers/uapi
+          git -C /tmp/sukisu-nova archive FETCH_HEAD uapi | \
+            tar -x -C drivers
+          for header in app_profile.h feature.h ksu.h selinux.h sulog.h supercall.h; do
+            test -s "drivers/uapi/$header"
+          done
+
+          git add drivers/Makefile drivers/Kconfig drivers/uapi fs/Makefile \
             arch/arm64/configs/gki_defconfig
           git commit --amend --no-edit
 
