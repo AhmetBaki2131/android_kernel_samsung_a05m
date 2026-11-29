@@ -45,7 +45,8 @@ jobs:
           changed_files="$(git diff-tree --no-commit-id --name-only -r "$personal_sha" | wc -l)"
           test "$changed_files" -ge 100
           test "$changed_files" -le 250
-          git format-patch --stdout --binary -1 "$personal_sha" > /tmp/a05m-personal.patch
+          git format-patch --stdout --binary -1 "$personal_sha" -- . \
+            ':(exclude)drivers/Makefile' ':(exclude)fs/Makefile' > /tmp/a05m-personal.patch
           test -s /tmp/a05m-personal.patch
 
           git remote add aosp https://android.googlesource.com/kernel/common
@@ -58,6 +59,22 @@ jobs:
             git am --abort || true
             exit 1
           fi
+
+          # Preserve the 6.6.163 Makefiles and add only the two integration
+          # entries that conflict with the older Samsung base.
+          grep -qxF 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile || \
+            printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -qxF 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' fs/Makefile || \
+            printf '\nobj-$(CONFIG_KSU_SUSFS) += susfs.o\n' >> fs/Makefile
+          grep -qxF 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
+            printf '\nsource "drivers/kernelsu/Kconfig"\n' >> drivers/Kconfig
+          grep -qxF 'CONFIG_KSU=y' arch/arm64/configs/gki_defconfig || \
+            printf '\nCONFIG_KSU=y\n' >> arch/arm64/configs/gki_defconfig
+          grep -qxF 'CONFIG_KSU_SUSFS=y' arch/arm64/configs/gki_defconfig || \
+            printf 'CONFIG_KSU_SUSFS=y\n' >> arch/arm64/configs/gki_defconfig
+          git add drivers/Makefile drivers/Kconfig fs/Makefile \
+            arch/arm64/configs/gki_defconfig
+          git commit --amend --no-edit
 
           test "$(sed -n 's/^SUBLEVEL = //p' Makefile)" = "163"
           test -f arch/arm64/configs/gki_defconfig
