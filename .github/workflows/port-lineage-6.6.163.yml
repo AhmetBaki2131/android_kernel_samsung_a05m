@@ -60,8 +60,21 @@ jobs:
             exit 1
           fi
 
-          # Preserve the 6.6.163 Makefiles and add only the two integration
-          # entries that conflict with the older Samsung base.
+          # Add the matching Android 15 / Linux 6.6 SUSFS kernel hooks.
+          # Pin the revision to the snapshot immediately preceding the personal
+          # v1.5.5 import so interfaces cannot drift between builds.
+          git init /tmp/susfs4ksu
+          git -C /tmp/susfs4ksu remote add origin \
+            https://gitlab.com/simonpunk/susfs4ksu.git
+          git -C /tmp/susfs4ksu fetch --depth=1 origin \
+            93114563fd6b08092b9ce8c0309738c921ac8bd1
+          git -C /tmp/susfs4ksu show \
+            FETCH_HEAD:kernel_patches/50_add_susfs_in_gki-android15-6.6.patch \
+            > /tmp/susfs-android15-6.6.patch
+          git apply --3way --whitespace=fix /tmp/susfs-android15-6.6.patch
+
+          # Preserve the 6.6.163 Makefiles and add only missing integration
+          # entries after the official hook patch.
           grep -qxF 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile || \
             printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
           grep -qxF 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' fs/Makefile || \
@@ -87,8 +100,7 @@ jobs:
             test -s "drivers/uapi/$header"
           done
 
-          git add drivers/Makefile drivers/Kconfig drivers/uapi fs/Makefile \
-            arch/arm64/configs/gki_defconfig
+          git add -A
           git commit --amend --no-edit
 
           test "$(sed -n 's/^SUBLEVEL = //p' Makefile)" = "163"
