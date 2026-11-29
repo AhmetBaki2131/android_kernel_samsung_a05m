@@ -49,6 +49,7 @@ jobs:
             exit 1
           fi
           cp scripts/a05m-check-abi.py /tmp/a05m-check-abi.py
+          cp scripts/a05m-merge-additions.py /tmp/a05m-merge-additions.py
           cp scripts/a05m-required-gki-crcs.tsv /tmp/a05m-required-gki-crcs.tsv
 
       - name: Check out exact A05m LineageOS source for fast ABI diagnostic
@@ -130,13 +131,30 @@ jobs:
           grep -q '^#define SUSFS_PRIORITY_UID_FILTER_MAX_UID' \
             include/linux/susfs_def.h
 
-          # Do not continue into a long compile if the existing patch conflicts
-          # with this exact device source. Preserve diagnostics instead.
+          # Hydrate the exact historic merge bases for the two source files
+          # whose old blobs are absent in the shallow LineageOS checkout.
+          git remote add patch-base https://android.googlesource.com/kernel/common
+          git fetch --no-tags --depth=1 --filter=blob:none patch-base \
+            3a9aab1b243eccda242ed363977053e8e44d9cdb \
+            a38b207d4f4e02041f72a8168bb24d1617099988
+          for entry in \
+            '3a9aab1b243eccda242ed363977053e8e44d9cdb:fs/namespace.c 97fc4227773ff4f5255306892934daf329815604' \
+            'a38b207d4f4e02041f72a8168bb24d1617099988:fs/stat.c 517fa4ed885e82926be81e5949a86d71013e2b05'; do
+            read -r tree_path blob <<< "$entry"
+            test "$(git rev-parse "$tree_path")" = "$blob"
+            git cat-file blob "$blob" > /dev/null
+          done
+
           if ! git apply --3way --whitespace=fix /tmp/susfs-android15-6.6.patch 2> /tmp/a05m-port-errors.txt; then
             cat /tmp/a05m-port-errors.txt
-            echo '::error::Existing patch is incompatible with the exact device source.'
-            exit 1
+            # The audited remaining conflict is a single adjacent addition
+            # in both histories. Preserve both additions exactly. Refuse any
+            # changed base lines, other paths, or unexpected stage objects.
+            expected="$(printf '100755 97fc4227773ff4f5255306892934daf329815604 1\tfs/namespace.c\n100755 ba3a1c106ab678eba4b678f8ac23730789bd9294 2\tfs/namespace.c\n100755 51b85060f6df1979cdb8d3bcb0618a3b3fe75eef 3\tfs/namespace.c')"
+            test "$(git ls-files -u)" = "$expected"
+            python3 /tmp/a05m-merge-additions.py fs/namespace.c
           fi
+          test -z "$(git ls-files -u)"
 
           # Preserve the 6.6.163 Makefiles and add only missing integration
           # entries after the official hook patch.
