@@ -1,0 +1,144 @@
+name: A05m MediaTek device module build
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Run ID of the exact-source publication (source_only) artifact"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: a05m-device-module-build
+  cancel-in-progress: false
+
+jobs:
+  device-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify source run identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source_run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" --jq '.head_branch + " " + .status + " " + .display_title' |
+            grep -Fx 'main completed A05m source publication only'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: a05m-lineage-6.6.163-source
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: source-input
+
+      - name: Verify exact source and build workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd source-input && sha256sum -c SHA256SUMS)
+          test -s source-input/a05m-final-source.patch
+          test -s source-input/a05m-source-tree.txt
+          fetch_pinned() {
+            local path="$1" url="$2" revision="$3"
+            git init "$path"
+            git -C "$path" fetch --no-tags --depth=1 "$url" "$revision"
+            git -C "$path" checkout --detach FETCH_HEAD
+            test "$(git -C "$path" rev-parse HEAD)" = "$revision"
+          }
+          fetch_pinned device-build https://github.com/samsung-a05m/android_kernel_samsung_a05m-rootdir.git 17023adc7ab20b36e49519089b98cac1079ed867
+          fetch_pinned device-build/kernel-6.6 https://github.com/rsuntk/android_kernel_samsung_a05m-6.6.git 61a87b69af3657ffca7866903a6e8965440d3423
+          git -C device-build/kernel-6.6 apply --index "$GITHUB_WORKSPACE/source-input/a05m-final-source.patch"
+          test "$(git -C device-build/kernel-6.6 write-tree)" = "$(cat source-input/a05m-source-tree.txt)"
+          git -C device-build/kernel-6.6 -c user.name=CI -c user.email=ci@example.invalid commit -m "Exact input source snapshot"
+          fetch_pinned device-build/kernel/kernel_device_modules-6.6 https://github.com/rsuntk/android_kernel_samsung_a05m-device_modules.git 956a7dd4b22c25088da228b39bd5c7dba25bd1d6
+          fetch_pinned device-build/vendor/mediatek/kernel_modules https://github.com/rsuntk/android_kernel_samsung_a05m-vendor_modules.git 1a9bda0652b9d228b51fd191af55b67090cf23e3
+          test -f device-build/build_kernel.sh
+
+      - name: Install build dependencies and pinned upstream toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends aria2 libelf-dev zlib1g-dev rsync bc cpio flex bison git python-is-python3 tar perl curl lz4 ccache libssl-dev kmod zip unzip
+          cd device-build
+          aria2c --check-integrity=true --checksum=sha-256=3d6c722222b63cd5b9b5531938ff513dff0e75b2d8ee88da4d8b1028d07a9456 -o toolchains.tar.gz_00 https://github.com/rsuntk/files/releases/download/a05m-tc/toolchains.tar.gz_00
+          aria2c --check-integrity=true --checksum=sha-256=66b3a2b68c5120e8809ebcbb35c239589133c1304e04422a14ac69a27170e7d4 -o toolchains.tar.gz_01 https://github.com/rsuntk/files/releases/download/a05m-tc/toolchains.tar.gz_01
+          cat toolchains.tar.gz_00 toolchains.tar.gz_01 | tar -xzf -
+          rm toolchains.tar.gz_00 toolchains.tar.gz_01
+
+      - name: Compile kernel and device modules together
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd device-build
+          # Use the device maintainer's own configuration and build layout.
+          # Require the security options from the earlier custom build.
+          printf '%s\n' CONFIG_CFI_CLANG=y CONFIG_SHADOW_CALL_STACK=y CONFIG_MODVERSIONS=y CONFIG_MODULE_SIG=y CONFIG_MODULE_SIG_PROTECT=y CONFIG_MODULE_SIG_ALL=y > kernel/kernel_device_modules-6.6/kernel/configs/a05m-ci-protections.config
+          export EXT_DEFCONFIG=a05m-ci-protections.config
+          bash build_kernel.sh 2>&1 | tee "$RUNNER_TEMP/a05m-device-build.log"
+          test -d out/target/product/a05m/obj/KLEAF_OBJ/dist
+
+      - name: Inventory required modules and build metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          dist=device-build/out/target/product/a05m/obj/KLEAF_OBJ/dist
+          mkdir -p checked-output
+          find "$dist" -type f -name '*.ko' -printf '%f\n' | LC_ALL=C sort -u > checked-output/modules-found.txt
+          LC_ALL=C sort -u scripts/a05m-vendor-boot-modules.txt > "$RUNNER_TEMP/required.txt"
+          comm -23 "$RUNNER_TEMP/required.txt" checked-output/modules-found.txt > checked-output/modules-missing.txt
+          if test -s checked-output/modules-missing.txt; then
+            cat checked-output/modules-missing.txt
+            echo "::error::Some modules required by the supplied vendor_boot were not produced."
+            exit 1
+          fi
+          find "$dist" -type f \( -name Image.gz -o -name Module.symvers -o -name .config -o -name '*.ko' \) -print | LC_ALL=C sort > checked-output/build-files.txt
+          test -n "$(find "$dist" -type f -name Image.gz -print -quit)"
+          test -n "$(find "$dist" -type f -name Module.symvers -print -quit)"
+          # Verify the kernel itself recorded the required protections, not
+          # merely that the requested config fragment was present.
+          mapfile -t kernels < <(find "$dist" -type f -name Image.gz | sort)
+          test "${#kernels[@]}" -gt 0
+          kernel="${kernels[0]}"
+          hash="$(sha256sum "$kernel" | cut -d ' ' -f1)"
+          for image in "${kernels[@]}"; do
+            test "$(sha256sum "$image" | cut -d ' ' -f1)" = "$hash"
+          done
+          gzip -t "$kernel"
+          bash device-build/kernel-6.6/scripts/extract-ikconfig "$kernel" > checked-output/kernel.config
+          for option in CFI_CLANG SHADOW_CALL_STACK MODVERSIONS MODULE_SIG MODULE_SIG_PROTECT MODULE_SIG_ALL; do
+            grep -qx "CONFIG_$option=y" checked-output/kernel.config
+          done
+          python3 scripts/a05m-device-output-check.py "$dist" "$kernel" scripts/a05m-vendor-boot-modules.txt | tee checked-output/device-module-check.txt
+          # Do not claim that raw module output is a recovery image.
+          tar -C "$dist" -czf checked-output/device-build-dist.tar.gz .
+          cp source-input/a05m-source-tree.txt checked-output/
+          printf '%s\n' 'Intermediate device build outputs only. No recovery images or flashable ZIP have been verified.' > checked-output/NOT-FLASHABLE.txt
+
+      - name: Preserve build logs and diagnostic files
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p checked-output
+          cp "$RUNNER_TEMP/a05m-device-build.log" checked-output/ 2>/dev/null || true
+          (cd checked-output && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: a05m-device-build-intermediate
+          path: checked-output/
+          if-no-files-found: warn
+          retention-days: 14
