@@ -101,8 +101,11 @@ jobs:
           grep -q '^CONFIG_KSU=y' arch/arm64/configs/gki_defconfig
           grep -q '^CONFIG_KSU_SUSFS=y' arch/arm64/configs/gki_defconfig
 
-          if grep -RIl --exclude-dir=.git '<<<<<<<\|=======\|>>>>>>>' . > /tmp/conflict-markers.txt; then
-            echo "Unresolved conflict markers found:"
+          # Source and documentation legitimately contain conflict-marker
+          # examples. Check Git's unmerged index instead of grepping the tree.
+          git ls-files -u > /tmp/conflict-markers.txt
+          if test -s /tmp/conflict-markers.txt; then
+            echo "Unresolved merge entries found:"
             cat /tmp/conflict-markers.txt
             exit 1
           fi
