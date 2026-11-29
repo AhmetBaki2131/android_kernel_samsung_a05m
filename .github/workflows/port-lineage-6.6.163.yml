@@ -35,8 +35,10 @@ jobs:
           AOSP_163: 9d865c8e0a4043410af4202da662753cd6529c21
         run: |
           set -euo pipefail
-          personal_sha="$(git rev-parse HEAD)"
-          personal_parent="$(git rev-parse "$personal_sha^")"
+          personal_sha="f5ae40bbac49b28af8870f5c526ec387acf46308"
+          git cat-file -e "$personal_sha^{commit}"
+          test "$(git show -s --format=%s "$personal_sha")" = \
+            "feat(ksu,susfs): integrate KernelSU (UAPI 5) and SUSFS v1.5.5 subsystem"
 
           # Export only the audited personal SukiSU/SUSFS commit. Comparing the
           # Samsung tree directly with AOSP produced an unsafe 81k-file patch.
