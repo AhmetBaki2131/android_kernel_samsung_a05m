@@ -11,6 +11,21 @@ on:
         description: 'Run only the fast ABI preflight; skip full compilation and source publication'
         type: boolean
         default: false
+      publish_source:
+        description: 'Publish source branch after a successful source preparation or build'
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      source_only:
+        type: boolean
+        default: true
+      abi_only:
+        type: boolean
+        default: false
+      publish_source:
+        type: boolean
+        default: false
 
 run-name: ${{ inputs.source_only && 'A05m source publication only' || inputs.abi_only && 'A05m ABI preflight only' || 'A05m kernel and GKI modules' }}
 
@@ -355,7 +370,7 @@ jobs:
           cp "$image" /tmp/Image.gz
 
       - name: Publish verified 6.6.163 source tree without rewriting history
-        if: ${{ !inputs.abi_only }}
+        if: ${{ !inputs.abi_only && inputs.publish_source }}
         shell: bash
         run: |
           set -euo pipefail
