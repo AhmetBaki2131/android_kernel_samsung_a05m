@@ -19,7 +19,7 @@ jobs:
       - name: Check out personal clean base
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
       - name: Install build dependencies
@@ -152,6 +152,9 @@ jobs:
           export ARCH=arm64
           export LLVM=1
           export LLVM_IAS=1
+          # Kbuild may append an implicit SCM suffix when LOCALVERSION is unset.
+          # Make this environment variable explicit for reproducible builds.
+          export LOCALVERSION=""
           export KBUILD_BUILD_USER=AhmetBaki2131
           export KBUILD_BUILD_HOST=GitHub-Actions
 
@@ -167,29 +170,40 @@ jobs:
           grep '^# CONFIG_LOCALVERSION_AUTO is not set' out/.config
           grep '^CONFIG_LOCALVERSION="-android15-8-g61a87b69af36-4k"' out/.config
 
-          # Preserve the complete compiler log even if make or validation fails.
-          make O=out -j2 Image.gz 2>&1 | tee /tmp/kernel-build.log
+          # Record source provenance independently from the release label.
+          git rev-parse HEAD > /tmp/a05m-source-commit.txt
 
+          # Prepare the required kernel headers and fail before the long build
+          # if the generated release metadata does not match the target.
+          make O=out -j2 prepare 2>&1 | tee /tmp/kernel-build.log
+
+          # Validate the release recorded by Kbuild in generated metadata,
+          # not potentially noisy standard output.
+          validate_release() {
+            expected_release="6.6.163-android15-8-g61a87b69af36-4k"
+            actual_release="$(cat out/include/config/kernel.release)"
+            uts_release="$(sed -n 's/^#define UTS_RELEASE "\(.*\)"$/\1/p' out/include/generated/utsrelease.h)"
+            printf 'Expected kernel release: %s\nGenerated kernel release: %s\nUTS release: %s\n' \
+              "$expected_release" "$actual_release" "$uts_release"
+            printf '%s\n' "$actual_release" > /tmp/a05m-kernel.release
+            cp out/include/generated/utsrelease.h /tmp/a05m-utsrelease.h
+            if [[ "$actual_release" != "$expected_release" || "$uts_release" != "$expected_release" ]]; then
+              echo "::error::Kernel release validation failed; refusing to publish an incompatible image"
+              exit 1
+            fi
+          }
+
+          validate_release
+
+          # Preserve the prepare and compiler logs even on failure.
+          make O=out -j2 Image.gz 2>&1 | tee -a /tmp/kernel-build.log
           image=out/arch/arm64/boot/Image.gz
           if ! test -s "$image"; then
             echo "::error::Image.gz was not produced or is empty"
             exit 1
           fi
           gzip -t "$image"
-
-          # Validate the release recorded by Kbuild in the built image's
-          # generated metadata, not potentially noisy standard output.
-          expected_release="6.6.163-android15-8-g61a87b69af36-4k"
-          actual_release="$(cat out/include/config/kernel.release)"
-          uts_release="$(sed -n 's/^#define UTS_RELEASE "\(.*\)"$/\1/p' out/include/generated/utsrelease.h)"
-          printf 'Expected kernel release: %s\nGenerated kernel release: %s\nUTS release: %s\n' \
-            "$expected_release" "$actual_release" "$uts_release"
-          printf '%s\n' "$actual_release" > /tmp/a05m-kernel.release
-          cp out/include/generated/utsrelease.h /tmp/a05m-utsrelease.h
-          if [[ "$actual_release" != "$expected_release" || "$uts_release" != "$expected_release" ]]; then
-            echo "::error::Kernel release validation failed; refusing to publish an incompatible image"
-            exit 1
-          fi
+          validate_release
 
           cp "$image" /tmp/Image.gz
 
@@ -210,6 +224,7 @@ jobs:
           cp -f /tmp/kernel-build.log artifacts/ 2>/dev/null || true
           cp -f /tmp/a05m-lineage-6.6.163.config artifacts/ 2>/dev/null || true
           cp -f /tmp/a05m-kernel.release artifacts/ 2>/dev/null || true
+          cp -f /tmp/a05m-source-commit.txt artifacts/ 2>/dev/null || true
           cp -f /tmp/a05m-utsrelease.h artifacts/ 2>/dev/null || true
           cp -f /tmp/Image.gz artifacts/ 2>/dev/null || true
           cp -f /tmp/a05m-personal.patch artifacts/ 2>/dev/null || true
