@@ -4,9 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       source_run_id:
-        description: "Run ID of the exact-source publication (source_only) artifact"
-        required: true
+        description: "Optional existing source-only run ID; leave empty to prepare source automatically"
+        required: false
+        default: ""
         type: string
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-a05m-device-modules.yml"
 
 permissions:
   contents: read
@@ -17,7 +22,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  prepare-source:
+    if: ${{ inputs.source_run_id == '' }}
+    uses: ./.github/workflows/port-lineage-6.6.163.yml
+    permissions:
+      contents: write
+    with:
+      source_only: true
+      abi_only: false
+      publish_source: false
+
   device-build:
+    needs: prepare-source
+    if: ${{ !cancelled() && (needs.prepare-source.result == 'success' || (needs.prepare-source.result == 'skipped' && inputs.source_run_id != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -26,6 +43,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify source run identity
+        if: ${{ inputs.source_run_id != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ inputs.source_run_id }}
@@ -36,7 +54,16 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" --jq '.head_branch + " " + .status + " " + .display_title' |
             grep -Fx 'main completed A05m source publication only'
 
-      - uses: actions/download-artifact@v4
+      - name: Use source artifact from this run
+        if: ${{ inputs.source_run_id == '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: a05m-lineage-6.6.163-source
+          path: source-input
+
+      - name: Reuse existing source artifact
+        if: ${{ inputs.source_run_id != '' }}
+        uses: actions/download-artifact@v4
         with:
           name: a05m-lineage-6.6.163-source
           run-id: ${{ inputs.source_run_id }}
@@ -122,8 +149,9 @@ jobs:
             grep -qx "CONFIG_$option=y" checked-output/kernel.config
           done
           python3 scripts/a05m-device-output-check.py "$dist" "$kernel" scripts/a05m-vendor-boot-modules.txt | tee checked-output/device-module-check.txt
-          # Do not claim that raw module output is a recovery image.
-          tar -C "$dist" -czf checked-output/device-build-dist.tar.gz .
+          # Export the checked build inputs for subsequent image construction.
+          # Do not archive unrelated vmlinux/debug binaries to avoid exhausting disk.
+          find "$dist" -type f \( -name "*.ko" -o -name Image.gz -o -name Module.symvers -o -name ".config" -o -name "modules.*" -o -name "*.dtb" -o -name "*.dtbo" \) -printf "%P\0" | tar -C "$dist" --null -T - -czf checked-output/device-build-dist.tar.gz
           cp source-input/a05m-source-tree.txt checked-output/
           printf '%s\n' 'Intermediate device build outputs only. No recovery images or flashable ZIP have been verified.' > checked-output/NOT-FLASHABLE.txt
 
