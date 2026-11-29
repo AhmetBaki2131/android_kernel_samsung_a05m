@@ -7,8 +7,12 @@ on:
         description: 'Only publish source; skip kernel compilation'
         type: boolean
         default: false
+      abi_only:
+        description: 'Run only the fast ABI preflight; skip full compilation and source publication'
+        type: boolean
+        default: false
 
-run-name: ${{ inputs.source_only && 'A05m source publication only' || 'A05m kernel and GKI modules' }}
+run-name: ${{ inputs.source_only && 'A05m source publication only' || inputs.abi_only && 'A05m ABI preflight only' || 'A05m kernel and GKI modules' }}
 
 permissions:
   contents: write
@@ -36,10 +40,34 @@ jobs:
             bc bison build-essential ccache clang flex git libelf-dev \
             kmod libssl-dev lld llvm make pahole python3 rsync xz-utils zstd
 
-      - name: Port personal SukiSU Nova changes to official Android 6.6.163
+      - name: Preserve device ABI reference and check mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ '${{ inputs.source_only }}' == true && '${{ inputs.abi_only }}' == true ]]; then
+            echo 'Choose only one of source_only or abi_only'
+            exit 1
+          fi
+          cp scripts/a05m-check-abi.py /tmp/a05m-check-abi.py
+          cp scripts/a05m-required-gki-crcs.tsv /tmp/a05m-required-gki-crcs.tsv
+
+      - name: Check out exact A05m LineageOS source for fast ABI diagnostic
+        if: ${{ inputs.abi_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git remote add lineage https://github.com/rsuntk/android_kernel_samsung_a05m-6.6.git
+          git fetch --no-tags --depth=1 lineage 61a87b69af3657ffca7866903a6e8965440d3423
+          git checkout --detach 61a87b69af3657ffca7866903a6e8965440d3423
+          git rev-parse HEAD > /tmp/a05m-source-commit.txt
+          git rev-parse HEAD^{tree} > /tmp/a05m-source-tree.txt
+          grep -qx 'SUBLEVEL = 163' Makefile
+
+      - name: Port existing changes onto the exact A05m LineageOS 6.6.163 source
+        if: ${{ !inputs.abi_only }}
         shell: bash
         env:
-          AOSP_163: 9d865c8e0a4043410af4202da662753cd6529c21
+          LINEAGE_163: 61a87b69af3657ffca7866903a6e8965440d3423
         run: |
           set -euo pipefail
           personal_sha="f5ae40bbac49b28af8870f5c526ec387acf46308"
@@ -56,9 +84,10 @@ jobs:
             ':(exclude)drivers/Makefile' ':(exclude)fs/Makefile' > /tmp/a05m-personal.patch
           test -s /tmp/a05m-personal.patch
 
-          git remote add aosp https://android.googlesource.com/kernel/common
-          git fetch --no-tags aosp "$AOSP_163"
-          git checkout --detach "$AOSP_163"
+          git remote add lineage https://github.com/rsuntk/android_kernel_samsung_a05m-6.6.git
+          git fetch --no-tags --depth=1 lineage "$LINEAGE_163"
+          git checkout --detach "$LINEAGE_163"
+          test "$(git rev-parse HEAD)" = "$LINEAGE_163"
           git config user.name "AhmetBaki2131"
           git config user.email "210170329+AhmetBaki2131@users.noreply.github.com"
           if ! git am --3way --whitespace=fix /tmp/a05m-personal.patch; then
@@ -101,7 +130,13 @@ jobs:
           grep -q '^#define SUSFS_PRIORITY_UID_FILTER_MAX_UID' \
             include/linux/susfs_def.h
 
-          git apply --3way --whitespace=fix /tmp/susfs-android15-6.6.patch
+          # Do not continue into a long compile if the existing patch conflicts
+          # with this exact device source. Preserve diagnostics instead.
+          if ! git apply --3way --whitespace=fix /tmp/susfs-android15-6.6.patch 2> /tmp/a05m-port-errors.txt; then
+            cat /tmp/a05m-port-errors.txt
+            echo '::error::Existing patch is incompatible with the exact device source.'
+            exit 1
+          fi
 
           # Preserve the 6.6.163 Makefiles and add only missing integration
           # entries after the official hook patch.
@@ -153,13 +188,32 @@ jobs:
           fi
 
       - name: Record the source tree and complete source diff
+        if: ${{ !inputs.abi_only }}
         shell: bash
         run: |
           set -euo pipefail
           git rev-parse HEAD^{tree} > /tmp/a05m-source-tree.txt
           git rev-parse HEAD > /tmp/a05m-source-commit.txt
-          git diff --binary 9d865c8e0a4043410af4202da662753cd6529c21 HEAD > /tmp/a05m-final-source.patch
+          git diff --binary 61a87b69af3657ffca7866903a6e8965440d3423 HEAD > /tmp/a05m-final-source.patch
           test -s /tmp/a05m-final-source.patch
+
+      - name: Install matching Android Clang r510928
+        if: ${{ !inputs.source_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tc="$RUNNER_TEMP/a05m-clang"
+          git init "$tc"
+          git -C "$tc" remote add origin https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86
+          git -C "$tc" sparse-checkout init --cone
+          git -C "$tc" sparse-checkout set clang-r510928
+          git -C "$tc" fetch --depth=1 --filter=blob:none origin 62dc563017359bca29c4a08f5f27d8ecae763462
+          git -C "$tc" checkout --detach FETCH_HEAD
+          bin="$tc/clang-r510928/bin"
+          test -x "$bin/clang"
+          "$bin/clang" --version | tee /tmp/a05m-clang-version.txt
+          grep -q r510928 /tmp/a05m-clang-version.txt
+          echo "$bin" >> "$GITHUB_PATH"
 
       - name: Build LineageOS-compatible SukiSU Nova GKI
         if: ${{ !inputs.source_only }}
@@ -169,6 +223,7 @@ jobs:
           export ARCH=arm64
           export LLVM=1
           export LLVM_IAS=1
+          export KCFLAGS="-D__ANDROID_COMMON_KERNEL__"
           # Kbuild may append an implicit SCM suffix when LOCALVERSION is unset.
           # Make this environment variable explicit for reproducible builds.
           export LOCALVERSION=""
@@ -179,11 +234,19 @@ jobs:
           make O=out gki_defconfig
           scripts/config --file out/.config --disable LOCALVERSION_AUTO
           scripts/config --file out/.config --set-str LOCALVERSION "-android15-8-g61a87b69af36-4k"
+          # Preserve the protections enabled by the previous custom build;
+          # a device ABI mismatch must never be solved by weakening them.
+          scripts/config --file out/.config --enable CFI_CLANG --enable SHADOW_CALL_STACK --enable MODULE_SIG --enable MODULE_SIG_PROTECT --enable MODULE_SIG_ALL --enable MODVERSIONS
           make O=out olddefconfig
+          for option in CFI_CLANG SHADOW_CALL_STACK MODULE_SIG MODULE_SIG_PROTECT MODULE_SIG_ALL MODVERSIONS; do
+            grep -qx "CONFIG_$option=y" out/.config
+          done
           cp out/.config /tmp/a05m-lineage-6.6.163.config
 
-          grep '^CONFIG_KSU=y' out/.config
-          grep '^CONFIG_KSU_SUSFS=y' out/.config
+          if [[ '${{ inputs.abi_only }}' != true ]]; then
+            grep '^CONFIG_KSU=y' out/.config
+            grep '^CONFIG_KSU_SUSFS=y' out/.config
+          fi
           grep '^# CONFIG_LOCALVERSION_AUTO is not set' out/.config
           grep '^CONFIG_LOCALVERSION="-android15-8-g61a87b69af36-4k"' out/.config
 
@@ -212,6 +275,11 @@ jobs:
 
           validate_release
 
+          # Check real CRCs on a single object before spending time on a full build.
+          make O=out -j2 drivers/base/platform.o 2>&1 | tee -a /tmp/kernel-build.log
+          python3 /tmp/a05m-check-abi.py /tmp/a05m-required-gki-crcs.tsv out/drivers/base/.platform.o.cmd --platform-only 2>&1 | tee /tmp/a05m-abi-preflight.txt
+          if [[ '${{ inputs.abi_only }}' == true ]]; then exit 0; fi
+
           # Preserve the prepare and compiler logs even on failure.
           make O=out -j2 Image.gz 2>&1 | tee -a /tmp/kernel-build.log
           image=out/arch/arm64/boot/Image.gz
@@ -232,6 +300,8 @@ jobs:
           test -s out/modules.order
           cp out/Module.symvers /tmp/a05m-Module.symvers
           cp out/modules.order /tmp/a05m-modules.order
+          # Compare every known GKI symbol used by the supplied vendor ramdisk.
+          python3 /tmp/a05m-check-abi.py /tmp/a05m-required-gki-crcs.tsv out/Module.symvers 2>&1 | tee /tmp/a05m-abi-full.txt
 
           stage="$(mktemp -d)"
           make O=out -j2 INSTALL_MOD_PATH="$stage" INSTALL_MOD_STRIP=1 modules_install \
@@ -267,6 +337,7 @@ jobs:
           cp "$image" /tmp/Image.gz
 
       - name: Publish verified 6.6.163 source tree without rewriting history
+        if: ${{ !inputs.abi_only }}
         shell: bash
         run: |
           set -euo pipefail
@@ -278,7 +349,7 @@ jobs:
           target=refs/heads/lineage-6.6.163
           tracking=refs/remotes/origin/lineage-6.6.163
 
-          # The AOSP build base is not in the personal repository. Publishing
+          # The LineageOS build base is not in the personal repository. Publishing
           # HEAD directly attempts to transfer unrelated upstream history.
           # Publish a single snapshot with the identical source tree on top of
           # the existing output branch, preserving its history.
@@ -287,7 +358,7 @@ jobs:
           if [[ "$(git rev-parse "$previous^{tree}")" == "$source_tree" ]]; then
             publish_commit="$previous"
           else
-            publish_commit="$(printf 'Publish exact verified Linux 6.6.163 source tree\n\nBuild source: %s\nAOSP base: 9d865c8e0a4043410af4202da662753cd6529c21\nTree: %s\n' "$source_commit" "$source_tree" | git commit-tree "$source_tree" -p "$previous")"
+            publish_commit="$(printf 'Publish exact verified Linux 6.6.163 source tree\n\nBuild source: %s\nLineageOS base: 61a87b69af3657ffca7866903a6e8965440d3423\nTree: %s\n' "$source_commit" "$source_tree" | git commit-tree "$source_tree" -p "$previous")"
           fi
           test "$(git rev-parse "$publish_commit^{tree}")" = "$source_tree"
 
@@ -321,6 +392,10 @@ jobs:
           cp -f /tmp/a05m-kernel.release artifacts/ 2>/dev/null || true
           cp -f /tmp/a05m-source-commit.txt artifacts/ 2>/dev/null || true
           cp -f /tmp/a05m-source-tree.txt artifacts/ 2>/dev/null || true
+          cp -f /tmp/a05m-port-errors.txt artifacts/ 2>/dev/null || true
+          cp -f /tmp/a05m-abi-preflight.txt artifacts/ 2>/dev/null || true
+          cp -f /tmp/a05m-abi-full.txt artifacts/ 2>/dev/null || true
+          cp -f /tmp/a05m-clang-version.txt artifacts/ 2>/dev/null || true
           cp -f /tmp/a05m-final-source.patch artifacts/ 2>/dev/null || true
           cp -f /tmp/a05m-published-source-commit.txt artifacts/ 2>/dev/null || true
           cp -f /tmp/a05m-Module.symvers artifacts/ 2>/dev/null || true
@@ -341,7 +416,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.source_only && 'a05m-lineage-6.6.163-source' || 'a05m-lineage-sukisu-nova-6.6.163' }}
+          name: ${{ inputs.source_only && 'a05m-lineage-6.6.163-source' || inputs.abi_only && 'a05m-abi-preflight' || 'a05m-lineage-sukisu-nova-6.6.163' }}
           path: artifacts/
           if-no-files-found: warn
           retention-days: 14
