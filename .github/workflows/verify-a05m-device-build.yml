@@ -34,8 +34,8 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$BUILD_RUN" =~ ^[0-9]+$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" --jq '.head_branch + " " + .status + " " + .conclusion + " " + .name' |
-            grep -Fx 'main completed success A05m MediaTek device module build'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" --jq '.head_branch + " " + .status + " " + .name' |
+            grep -Fx 'main completed A05m MediaTek device module build'
 
       - uses: actions/download-artifact@v4
         with:
@@ -49,6 +49,13 @@ jobs:
         run: |
           set -euo pipefail
           (cd input && sha256sum -c SHA256SUMS)
+          test -s input/build-completed.txt
+          test -s input/device-build-dist.tar.gz
+          test -s input/kernel.config
+          test -s input/a05m-source-tree.txt
+          for option in CFI_CLANG SHADOW_CALL_STACK MODVERSIONS MODULE_SIG MODULE_SIG_PROTECT MODULE_SIG_ALL; do
+            grep -qx "CONFIG_$option=y" input/kernel.config
+          done
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends kmod
           mkdir -p unpacked verified

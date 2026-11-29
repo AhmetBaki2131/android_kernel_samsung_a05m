@@ -144,7 +144,7 @@ def validate_modules(roots, kernel, release):
             if not member.isfile():
                 continue
             name = Path(member.name).name
-            if name == "Module.symvers":
+            if name in ("Module.symvers", "vmlinux.symvers"):
                 with archive.extractfile(member) as f:
                     lines = f.read().decode().splitlines()
                 for line in lines:

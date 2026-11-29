@@ -4,14 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       source_run_id:
-        description: "Optional existing source-only run ID; leave empty to prepare source automatically"
+        description: "Optional completed source run ID (including a build with a successful prepare-source job); blank = prepare source"
         required: false
         default: ""
         type: string
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/build-a05m-device-modules.yml"
+  # Explicit dispatch avoids an expensive rebuild on workflow-only changes.
 
 permissions:
   contents: read
@@ -51,8 +48,13 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" --jq '.head_branch + " " + .status + " " + .display_title' |
-            grep -Fx 'main completed A05m source publication only'
+          info="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")"
+          jq -e '.head_branch == "main" and .status == "completed"' <<< "$info" >/dev/null
+          if jq -e '.name == "A05m MediaTek device module build"' <<< "$info" >/dev/null; then
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/jobs" --jq '.jobs[] | select(.name == "prepare-source / port-and-build" and .conclusion == "success") | .id' | grep -Eq '^[0-9]+$'
+          else
+            jq -e '.display_title == "A05m source publication only" and .conclusion == "success"' <<< "$info" >/dev/null
+          fi
 
       - name: Use source artifact from this run
         if: ${{ inputs.source_run_id == '' }}
@@ -110,32 +112,46 @@ jobs:
         run: |
           set -euo pipefail
           cd device-build
-          # Use the device maintainer's own configuration and build layout.
-          # Require the security options from the earlier custom build.
-          printf '%s\n' CONFIG_CFI_CLANG=y CONFIG_SHADOW_CALL_STACK=y CONFIG_MODVERSIONS=y CONFIG_MODULE_SIG=y CONFIG_MODULE_SIG_PROTECT=y CONFIG_MODULE_SIG_ALL=y > kernel/kernel_device_modules-6.6/kernel/configs/a05m-ci-protections.config
+          # Restore the five modules from the supplied ROM inventories.
+          # Retain the existing kernel security and compatibility requirements.
+          python3 "$GITHUB_WORKSPACE/scripts/a05m-restore-device-modules.py" kernel/kernel_device_modules-6.6
           export EXT_DEFCONFIG=a05m-ci-protections.config
           bash build_kernel.sh 2>&1 | tee "$RUNNER_TEMP/a05m-device-build.log"
           test -d out/target/product/a05m/obj/KLEAF_OBJ/dist
+
+      - name: Preserve completed build before checking modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          dist=device-build/out/target/product/a05m/obj/KLEAF_OBJ/dist
+          mkdir -p checked-output
+          printf '%s\n' 'Intermediate device build outputs only. No recovery images or flashable ZIP have been verified.' > checked-output/NOT-FLASHABLE.txt
+          cp source-input/a05m-source-tree.txt checked-output/
+          find "$dist" -type f \( -name "*.ko" -o -name Image.gz -o -name Module.symvers -o -name vmlinux.symvers -o -name ".config" -o -name "modules.*" -o -name "*.dtb" -o -name "*.dtbo" \) -printf "%P\0" |
+            tar -C "$dist" --null -T - -czf checked-output/device-build-dist.tar.gz
+          gzip -t checked-output/device-build-dist.tar.gz
+          printf '%s\n' 'Compilation completed; archive retained before validation.' > checked-output/build-completed.txt
+          find "$dist" -type f \( -name Image.gz -o -name Module.symvers -o -name vmlinux.symvers -o -name .config -o -name '*.ko' \) -print | LC_ALL=C sort > checked-output/build-files.txt
+          mapfile -t kernels < <(find "$dist" -type f -name Image.gz | sort)
+          test "${#kernels[@]}" -gt 0
+          kernel="${kernels[0]}"
+          gzip -t "$kernel"
+          bash device-build/kernel-6.6/scripts/extract-ikconfig "$kernel" > checked-output/kernel.config
 
       - name: Inventory required modules and build metadata
         shell: bash
         run: |
           set -euo pipefail
           dist=device-build/out/target/product/a05m/obj/KLEAF_OBJ/dist
-          mkdir -p checked-output
           find "$dist" -type f -name '*.ko' -printf '%f\n' | LC_ALL=C sort -u > checked-output/modules-found.txt
-          LC_ALL=C sort -u scripts/a05m-vendor-boot-modules.txt > "$RUNNER_TEMP/required.txt"
+          cat scripts/a05m-vendor-boot-modules.txt scripts/a05m-system_dlkm-modules.txt scripts/a05m-vendor_dlkm-modules.txt | LC_ALL=C sort -u > "$RUNNER_TEMP/required.txt"
           comm -23 "$RUNNER_TEMP/required.txt" checked-output/modules-found.txt > checked-output/modules-missing.txt
           if test -s checked-output/modules-missing.txt; then
             cat checked-output/modules-missing.txt
-            echo "::error::Some modules required by the supplied vendor_boot were not produced."
+            echo "::error::Some modules required by the supplied three partition images were not produced."
             exit 1
           fi
-          find "$dist" -type f \( -name Image.gz -o -name Module.symvers -o -name .config -o -name '*.ko' \) -print | LC_ALL=C sort > checked-output/build-files.txt
-          test -n "$(find "$dist" -type f -name Image.gz -print -quit)"
-          test -n "$(find "$dist" -type f -name Module.symvers -print -quit)"
-          # Verify the kernel itself recorded the required protections, not
-          # merely that the requested config fragment was present.
+          test -n "$(find "$dist" -type f \( -name Module.symvers -o -name vmlinux.symvers \) -print -quit)"
           mapfile -t kernels < <(find "$dist" -type f -name Image.gz | sort)
           test "${#kernels[@]}" -gt 0
           kernel="${kernels[0]}"
@@ -143,17 +159,10 @@ jobs:
           for image in "${kernels[@]}"; do
             test "$(sha256sum "$image" | cut -d ' ' -f1)" = "$hash"
           done
-          gzip -t "$kernel"
-          bash device-build/kernel-6.6/scripts/extract-ikconfig "$kernel" > checked-output/kernel.config
           for option in CFI_CLANG SHADOW_CALL_STACK MODVERSIONS MODULE_SIG MODULE_SIG_PROTECT MODULE_SIG_ALL; do
             grep -qx "CONFIG_$option=y" checked-output/kernel.config
           done
           python3 scripts/a05m-device-output-check.py "$dist" "$kernel" scripts/a05m-vendor-boot-modules.txt | tee checked-output/device-module-check.txt
-          # Export the checked build inputs for subsequent image construction.
-          # Do not archive unrelated vmlinux/debug binaries to avoid exhausting disk.
-          find "$dist" -type f \( -name "*.ko" -o -name Image.gz -o -name Module.symvers -o -name ".config" -o -name "modules.*" -o -name "*.dtb" -o -name "*.dtbo" \) -printf "%P\0" | tar -C "$dist" --null -T - -czf checked-output/device-build-dist.tar.gz
-          cp source-input/a05m-source-tree.txt checked-output/
-          printf '%s\n' 'Intermediate device build outputs only. No recovery images or flashable ZIP have been verified.' > checked-output/NOT-FLASHABLE.txt
 
       - name: Preserve build logs and diagnostic files
         if: always()

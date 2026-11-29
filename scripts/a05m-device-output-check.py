@@ -41,7 +41,7 @@ def main():
     if missing:
         raise SystemExit("Missing required modules: " + ", ".join(sorted(missing)))
     known = {}
-    for table in args.dist.rglob("Module.symvers"):
+    for table in sorted(set(args.dist.rglob("Module.symvers")) | set(args.dist.rglob("vmlinux.symvers"))):
         for line in table.read_text().splitlines():
             crc, symbol, *_ = line.split()
             value = int(crc, 16)
