@@ -71,6 +71,14 @@ jobs:
           git -C /tmp/susfs4ksu show \
             FETCH_HEAD:kernel_patches/50_add_susfs_in_gki-android15-6.6.patch \
             > /tmp/susfs-android15-6.6.patch
+
+          # Keep the hook patch and SUSFS implementation on the same pinned
+          # revision. The personal import predates the priority-UID helper used
+          # by the Android 15 / 6.6 syscall hooks.
+          git -C /tmp/susfs4ksu show \
+            FETCH_HEAD:kernel_patches/fs/susfs.c > fs/susfs.c
+          grep -q 'bool susfs_is_priority_uid_filtered(uid_t uid)' fs/susfs.c
+
           git apply --3way --whitespace=fix /tmp/susfs-android15-6.6.patch
 
           # Preserve the 6.6.163 Makefiles and add only missing integration
