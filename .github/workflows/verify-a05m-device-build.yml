@@ -1,0 +1,83 @@
+name: Verify A05m kernel and all partition modules
+
+on:
+  workflow_run:
+    workflows: ["A05m MediaTek device module build"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      device_run_id:
+        description: "Device build run ID (use its existing artifacts; no compilation)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify source run identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.device_run_id || github.event.workflow_run.id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" --jq '.head_branch + " " + .status + " " + .conclusion + " " + .name' |
+            grep -Fx 'main completed success A05m MediaTek device module build'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: a05m-device-build-intermediate
+          run-id: ${{ inputs.device_run_id || github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: input
+
+      - name: Validate archive and all three module lists
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd input && sha256sum -c SHA256SUMS)
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends kmod
+          mkdir -p unpacked verified
+          python3 - <<'PY'
+          import tarfile
+          with tarfile.open("input/device-build-dist.tar.gz") as source:
+              source.extractall("unpacked", filter="data")
+          PY
+          mapfile -t kernels < <(find unpacked -name Image.gz -type f | sort)
+          test "${#kernels[@]}" -gt 0
+          kernel="${kernels[0]}"
+          hash="$(sha256sum "$kernel" | cut -d ' ' -f1)"
+          for image in "${kernels[@]}"; do
+            test "$(sha256sum "$image" | cut -d ' ' -f1)" = "$hash"
+          done
+          gzip -t "$kernel"
+          python3 scripts/a05m-device-output-check.py unpacked "$kernel" scripts/a05m-vendor-boot-modules.txt | tee verified/device-module-check.txt
+          cp "$kernel" verified/Image.gz
+          cp input/kernel.config input/a05m-source-tree.txt verified/
+          cp input/device-build-dist.tar.gz verified/
+          # No partition images have been assembled or checked against the
+          # installed ROM's verified-boot metadata. Keep this distinction explicit.
+          printf '%s\n' 'Kernel and module build outputs only. Not a TWRP ZIP.' > verified/NOT-FLASHABLE.txt
+          (cd verified && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+
+      - name: Upload complete checked build inputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: a05m-verified-kernel-and-modules
+          path: verified/
+          if-no-files-found: error
+          retention-days: 14
