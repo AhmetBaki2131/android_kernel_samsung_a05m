@@ -27,7 +27,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             bc bison build-essential ccache clang flex git libelf-dev \
-            libssl-dev lld llvm make pahole python3 rsync xz-utils zstd
+            kmod libssl-dev lld llvm make pahole python3 rsync xz-utils zstd
 
       - name: Port personal SukiSU Nova changes to official Android 6.6.163
         shell: bash
@@ -205,6 +205,48 @@ jobs:
           gzip -t "$image"
           validate_release
 
+          # Build and install GKI modules in the same output directory as
+          # Image.gz so Kbuild uses the same ABI and module-signing key.
+          grep -qx 'CONFIG_MODULES=y' out/.config
+          grep -qx 'CONFIG_MODVERSIONS=y' out/.config
+          grep -qx 'CONFIG_MODULE_SIG_ALL=y' out/.config
+          make O=out -j2 modules 2>&1 | tee -a /tmp/kernel-build.log
+          test -s out/Module.symvers
+          test -s out/modules.order
+          cp out/Module.symvers /tmp/a05m-Module.symvers
+          cp out/modules.order /tmp/a05m-modules.order
+
+          stage="$(mktemp -d)"
+          make O=out -j2 INSTALL_MOD_PATH="$stage" INSTALL_MOD_STRIP=1 modules_install \
+            2>&1 | tee -a /tmp/kernel-build.log
+          module_dir="$stage/lib/modules/$actual_release"
+          test -d "$module_dir"
+          test -s "$module_dir/modules.dep"
+
+          # Check the installed modules without altering signatures or CRCs.
+          count=0
+          while IFS= read -r -d '' module; do
+            vermagic="$(modinfo -F vermagic "$module")"
+            if [[ "${vermagic%% *}" != "$actual_release" ]]; then
+              echo "::error::Module release mismatch: $module"
+              exit 1
+            fi
+            if [[ -z "$(modinfo -F signer "$module")" ]]; then
+              echo "::error::Missing build-time module signature: $module"
+              exit 1
+            fi
+            count=$((count + 1))
+          done < <(find "$module_dir" -type f -name '*.ko' -print0)
+          test "$count" -gt 0
+          printf 'Validated signed GKI modules: %s\n' "$count"
+
+          # Avoid archiving the build/source symlinks to the runner workspace.
+          tar -C "$stage" --exclude='*/build' --exclude='*/source' \
+            -czf /tmp/a05m-gki-modules.tar.gz lib/modules
+          tar -tzf /tmp/a05m-gki-modules.tar.gz > /tmp/a05m-gki-module-files.txt
+          test -s /tmp/a05m-gki-module-files.txt
+          validate_release
+
           cp "$image" /tmp/Image.gz
 
       - name: Commit verified clean 6.6.163 source branch
@@ -225,6 +267,10 @@ jobs:
           cp -f /tmp/a05m-lineage-6.6.163.config artifacts/ 2>/dev/null || true
           cp -f /tmp/a05m-kernel.release artifacts/ 2>/dev/null || true
           cp -f /tmp/a05m-source-commit.txt artifacts/ 2>/dev/null || true
+          cp -f /tmp/a05m-Module.symvers artifacts/ 2>/dev/null || true
+          cp -f /tmp/a05m-modules.order artifacts/ 2>/dev/null || true
+          cp -f /tmp/a05m-gki-modules.tar.gz artifacts/ 2>/dev/null || true
+          cp -f /tmp/a05m-gki-module-files.txt artifacts/ 2>/dev/null || true
           cp -f /tmp/a05m-utsrelease.h artifacts/ 2>/dev/null || true
           cp -f /tmp/Image.gz artifacts/ 2>/dev/null || true
           cp -f /tmp/a05m-personal.patch artifacts/ 2>/dev/null || true
