@@ -78,12 +78,12 @@ jobs:
 
           ccache -M 8G
           make O=out gki_defconfig
-          scripts/config --file out/.config --set-str LOCALVERSION "-android15-8-g61a87b69af36-4k"
+          scripts/config --file out/.config --disable LOCALVERSION_AUTO\n          scripts/config --file out/.config --set-str LOCALVERSION "-android15-8-g61a87b69af36-4k"
           make O=out olddefconfig
 
           grep '^CONFIG_KSU=y' out/.config
           grep '^CONFIG_KSU_SUSFS=y' out/.config
-          grep '^CONFIG_LOCALVERSION="-android15-8-g61a87b69af36-4k"' out/.config
+          grep '^# CONFIG_LOCALVERSION_AUTO is not set' out/.config\n          grep '^CONFIG_LOCALVERSION="-android15-8-g61a87b69af36-4k"' out/.config
 
           make O=out -j2 Image.gz 2>&1 | tee kernel-build.log
 
