@@ -50,9 +50,8 @@ jobs:
           if ! [[ "$kernel" =~ ^[0-9]+$ && "$images" =~ ^[0-9]+$ ]]; then
             echo "::warning::No matching device image artifact. A raw GKI kernel is not a flashable recovery package."
             echo "No TWRP ZIP generated: missing kernel or device image bundle." >> "$GITHUB_STEP_SUMMARY"
-            if [[ "$EVENT" == workflow_dispatch ]]; then exit 1; fi
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            echo "::error::Device-specific recovery images are missing; packaging has not completed."
+            exit 1
           fi
           echo "ready=true" >> "$GITHUB_OUTPUT"
           echo "kernel_run=$KERNEL_RUN" >> "$GITHUB_OUTPUT"
