@@ -19,7 +19,7 @@ jobs:
       - name: Check out personal clean base
         uses: actions/checkout@v4
         with:
-          ref: lineage-6.6.163
+          ref: main
           fetch-depth: 0
 
       - name: Install build dependencies
@@ -32,21 +32,28 @@ jobs:
       - name: Port personal SukiSU Nova changes to official Android 6.6.163
         shell: bash
         env:
-          AOSP_144: 712c2cd5cdc1c35470b3142e46622c0a8decc7c4
           AOSP_163: 9d865c8e0a4043410af4202da662753cd6529c21
         run: |
           set -euo pipefail
           personal_sha="$(git rev-parse HEAD)"
+          personal_parent="$(git rev-parse "$personal_sha^")"
 
-          git remote add aosp https://android.googlesource.com/kernel/common
-          git fetch --no-tags --filter=blob:none aosp "$AOSP_144" "$AOSP_163"
-
-          git diff --binary --no-renames "$AOSP_144" "$personal_sha" > /tmp/a05m-personal.patch
+          # Export only the audited personal SukiSU/SUSFS commit. Comparing the
+          # Samsung tree directly with AOSP produced an unsafe 81k-file patch.
+          changed_files="$(git diff-tree --no-commit-id --name-only -r "$personal_sha" | wc -l)"
+          test "$changed_files" -ge 100
+          test "$changed_files" -le 250
+          git format-patch --stdout --binary -1 "$personal_sha" > /tmp/a05m-personal.patch
           test -s /tmp/a05m-personal.patch
 
+          git remote add aosp https://android.googlesource.com/kernel/common
+          git fetch --no-tags aosp "$AOSP_163"
           git checkout --detach "$AOSP_163"
-          if ! git apply --3way --whitespace=fix /tmp/a05m-personal.patch; then
-            find . -name '*.rej' -print
+          git config user.name "AhmetBaki2131"
+          git config user.email "210170329+AhmetBaki2131@users.noreply.github.com"
+          if ! git am --3way --whitespace=fix /tmp/a05m-personal.patch; then
+            git am --show-current-patch=diff > /tmp/failed-personal.patch || true
+            git am --abort || true
             exit 1
           fi
 
@@ -78,12 +85,14 @@ jobs:
 
           ccache -M 8G
           make O=out gki_defconfig
-          scripts/config --file out/.config --disable LOCALVERSION_AUTO\n          scripts/config --file out/.config --set-str LOCALVERSION "-android15-8-g61a87b69af36-4k"
+          scripts/config --file out/.config --disable LOCALVERSION_AUTO
+          scripts/config --file out/.config --set-str LOCALVERSION "-android15-8-g61a87b69af36-4k"
           make O=out olddefconfig
 
           grep '^CONFIG_KSU=y' out/.config
           grep '^CONFIG_KSU_SUSFS=y' out/.config
-          grep '^# CONFIG_LOCALVERSION_AUTO is not set' out/.config\n          grep '^CONFIG_LOCALVERSION="-android15-8-g61a87b69af36-4k"' out/.config
+          grep '^# CONFIG_LOCALVERSION_AUTO is not set' out/.config
+          grep '^CONFIG_LOCALVERSION="-android15-8-g61a87b69af36-4k"' out/.config
 
           make O=out -j2 Image.gz 2>&1 | tee kernel-build.log
 
@@ -99,15 +108,8 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf out kernel-build.log
-          git switch -C lineage-6.6.163
-          git add -A
-          if git diff --cached --name-only | grep -q '^out/'; then
-            echo "Refusing to commit build outputs"
-            exit 1
-          fi
-          git config user.name "AhmetBaki2131"
-          git config user.email "210170329+AhmetBaki2131@users.noreply.github.com"
-          git commit -m "a05m: port SukiSU Nova kernel to Android 6.6.163"
+          test -z "$(git status --porcelain)"
+          git branch -f lineage-6.6.163 HEAD
           git push --force-with-lease origin HEAD:lineage-6.6.163
 
       - name: Collect artifacts
@@ -120,6 +122,7 @@ jobs:
           cp -f /tmp/Image.gz artifacts/ 2>/dev/null || true
           cp -f /tmp/a05m-personal.patch artifacts/ 2>/dev/null || true
           cp -f /tmp/conflict-markers.txt artifacts/ 2>/dev/null || true
+          cp -f /tmp/failed-personal.patch artifacts/ 2>/dev/null || true
           find . -name '*.rej' -exec cp --parents {} artifacts/ \; 2>/dev/null || true
           sha256sum artifacts/* > artifacts/SHA256SUMS 2>/dev/null || true
 
