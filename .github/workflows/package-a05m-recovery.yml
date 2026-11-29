@@ -2,13 +2,13 @@ name: Package A05m TWRP ZIP
 
 on:
   workflow_run:
-    workflows: ["Port SukiSU Nova kernel to LineageOS 6.6.163"]
+    workflows: ["Verify A05m kernel and all partition modules"]
     types: [completed]
     branches: [main]
   workflow_dispatch:
     inputs:
       kernel_run_id:
-        description: "Actions run containing the matching kernel artifacts"
+        description: "Actions run containing a05m-verified-kernel-and-modules"
         required: true
         type: string
       image_run_id:
@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   package:
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.display_title != 'A05m source publication only' && github.event.workflow_run.display_title != 'A05m ABI preflight only')
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -45,10 +45,10 @@ jobs:
             gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$1/artifacts" \
               --jq ".artifacts[] | select(.name == \"$2\" and .expired == false) | .id"
           }
-          kernel="$(find_artifact "$KERNEL_RUN" a05m-lineage-sukisu-nova-6.6.163)"
+          kernel="$(find_artifact "$KERNEL_RUN" a05m-verified-kernel-and-modules)"
           images="$(find_artifact "$IMAGE_RUN" a05m-recovery-images)"
           if ! [[ "$kernel" =~ ^[0-9]+$ && "$images" =~ ^[0-9]+$ ]]; then
-            echo "::warning::No matching device image artifact. A raw GKI kernel is not a flashable recovery package."
+            echo "::warning::No matching recovery image artifact. Verified kernel and modules are not yet a flashable recovery package."
             echo "No TWRP ZIP generated: missing kernel or device image bundle." >> "$GITHUB_STEP_SUMMARY"
             echo "::error::Device-specific recovery images are missing; packaging has not completed."
             exit 1
@@ -66,7 +66,7 @@ jobs:
         if: steps.inputs.outputs.ready == 'true'
         uses: actions/download-artifact@v4
         with:
-          name: a05m-lineage-sukisu-nova-6.6.163
+          name: a05m-verified-kernel-and-modules
           run-id: ${{ steps.inputs.outputs.kernel_run }}
           github-token: ${{ github.token }}
           path: kernel-output
