@@ -1,0 +1,109 @@
+name: Package A05m TWRP ZIP
+
+on:
+  workflow_run:
+    workflows: ["Port SukiSU Nova kernel to LineageOS 6.6.163"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      kernel_run_id:
+        description: "Actions run containing the matching kernel artifacts"
+        required: true
+        type: string
+      image_run_id:
+        description: "Actions run containing a05m-recovery-images (same kernel build)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  package:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Find matching artifact inputs
+        id: inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KERNEL_RUN: ${{ github.event.inputs.kernel_run_id || github.event.workflow_run.id }}
+          IMAGE_RUN: ${{ github.event.inputs.image_run_id || github.event.workflow_run.id }}
+          EVENT: ${{ github.event_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$KERNEL_RUN" =~ ^[0-9]+$ && "$IMAGE_RUN" =~ ^[0-9]+$ ]]
+          for id in "$KERNEL_RUN" "$IMAGE_RUN"; do
+            branch="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq '.head_branch')"
+            [[ "$branch" == main ]]
+          done
+          find_artifact() {
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$1/artifacts" \
+              --jq ".artifacts[] | select(.name == \"$2\" and .expired == false) | .id"
+          }
+          kernel="$(find_artifact "$KERNEL_RUN" a05m-lineage-sukisu-nova-6.6.163)"
+          images="$(find_artifact "$IMAGE_RUN" a05m-recovery-images)"
+          if ! [[ "$kernel" =~ ^[0-9]+$ && "$images" =~ ^[0-9]+$ ]]; then
+            echo "::warning::No matching device image artifact. A raw GKI kernel is not a flashable recovery package."
+            echo "No TWRP ZIP generated: missing kernel or device image bundle." >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$EVENT" == workflow_dispatch ]]; then exit 1; fi
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "kernel_run=$KERNEL_RUN" >> "$GITHUB_OUTPUT"
+          echo "image_run=$IMAGE_RUN" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.inputs.outputs.ready == 'true'
+        with:
+          persist-credentials: false
+
+      - name: Download kernel build
+        if: steps.inputs.outputs.ready == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: a05m-lineage-sukisu-nova-6.6.163
+          run-id: ${{ steps.inputs.outputs.kernel_run }}
+          github-token: ${{ github.token }}
+          path: kernel-output
+
+      - name: Download recovery-ready device image bundle
+        if: steps.inputs.outputs.ready == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: a05m-recovery-images
+          run-id: ${{ steps.inputs.outputs.image_run }}
+          github-token: ${{ github.token }}
+          path: device-images
+
+      - name: Validate and create actual recovery install ZIP
+        if: steps.inputs.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends erofs-utils kmod openssl
+          git init /tmp/a05m-avb
+          git -C /tmp/a05m-avb fetch --depth=1 https://android.googlesource.com/platform/external/avb 761178607206f4cb2af79ed9eec52d8cbd814adb
+          git -C /tmp/a05m-avb checkout --detach FETCH_HEAD
+          (cd kernel-output && sha256sum -c SHA256SUMS)
+          python3 scripts/a05m-recovery-package.py \
+            --kernel-dir kernel-output --image-dir device-images \
+            --avbtool /tmp/a05m-avb/avbtool.py \
+            --output dist/A05m-Lineage-6.6.163-TWRP.zip
+          unzip -t dist/A05m-Lineage-6.6.163-TWRP.zip
+          (cd dist && sha256sum A05m-Lineage-6.6.163-TWRP.zip > SHA256SUMS)
+
+      - name: Upload actual TWRP ZIP
+        if: steps.inputs.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: A05m-Lineage-6.6.163-TWRP
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
