@@ -5,7 +5,7 @@ Image artifact contract: raw vendor_boot.img, system_dlkm.img, vendor_dlkm.img
 and image-build.json from the actual device image build, with:
   device: "a05m"
   kernel_sha256: SHA256 of Image.gz in the matching kernel artifact
-  module_symvers_sha256: SHA256 of a05m-Module.symvers
+  device_build_dist_sha256: SHA256 of the verified device build archive
   images: mapping of partition names to SHA256 of raw partition image files
   recovery_ready: true only after the device image build checks its output
   boot_chain_unchanged: true only if the device image producer verifies its
@@ -19,6 +19,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -27,7 +28,6 @@ import tempfile
 import zipfile
 
 DEVICE = "a05m"
-RELEASE = "6.6.163-android15-8-g61a87b69af36-4k"
 # The original images supplied for this exact LineageOS installation.
 BASE = {
     "vendor_boot": (67108864, "34cff3e053793dd84565b5aa2f430e5d5aa7c782bbd7e0139ac5a19e95b748f5"),
@@ -131,25 +131,46 @@ def module_exports(path):
         exports[symbol] = int(crc,16)
     return exports
 
-def validate_modules(roots, kernel):
-    known = symvers(kernel/"a05m-Module.symvers")
+def validate_modules(roots, kernel, release):
+    known = {}
     built = {}
-    with tarfile.open(kernel/"a05m-gki-modules.tar.gz", "r:gz") as archive:
+    required = {
+        "vendor_boot": "a05m-vendor-boot-modules.txt",
+        "system_dlkm": "a05m-system_dlkm-modules.txt",
+        "vendor_dlkm": "a05m-vendor_dlkm-modules.txt",
+    }
+    with tarfile.open(kernel/"device-build-dist.tar.gz", "r:gz") as archive:
         for member in archive:
-            if member.isfile() and member.name.endswith(".ko"):
-                name = Path(member.name).name
-                f = archive.extractfile(member)
-                h = hashlib.file_digest(f, "sha256").hexdigest()
-                require(name not in built or built[name] == h, "Duplicate GKI module name")
-                built[name] = h
-    require(built, "No rebuilt GKI modules")
+            if not member.isfile():
+                continue
+            name = Path(member.name).name
+            if name == "Module.symvers":
+                with archive.extractfile(member) as f:
+                    lines = f.read().decode().splitlines()
+                for line in lines:
+                    crc, symbol, *_ = line.split()
+                    crc = int(crc, 16)
+                    require(symbol not in known or known[symbol] == crc,
+                            "Conflicting build export CRC: "+symbol)
+                    known[symbol] = crc
+            elif name.endswith(".ko"):
+                with archive.extractfile(member) as f:
+                    h = hashlib.file_digest(f, "sha256").hexdigest()
+                built.setdefault(name, set()).add(h)
+    require(built and known, "Incomplete verified device build archive")
     files = []
     for partition, modules in roots.items():
+        names = [m.name for m in modules]
+        expected = set(Path(__file__).with_name(required[partition]).read_text().splitlines())
+        require(len(names) == len(set(names)) and set(names) == expected,
+                "Partition module inventory differs: "+partition)
         for module in modules:
-            require(cmd("modinfo", "-F", "vermagic", str(module)).split() == (RELEASE+" SMP preempt mod_unload modversions aarch64").split(),
+            vermagic = cmd("modinfo", "-F", "vermagic", str(module)).split()
+            require(vermagic and vermagic[0] == release and "modversions" in vermagic,
                     "Release mismatch: "+module.name)
-            if partition == "system_dlkm" or module.name in built:
-                require(built.get(module.name) == digest(module), "Module must match signed GKI build: "+module.name)
+            require(built.get(module.name) == {digest(module)},
+                    "Module must be exactly from the verified build: "+module.name)
+            if partition == "system_dlkm":
                 require(cmd("modinfo", "-F", "signer", str(module)), "No GKI signer metadata: "+module.name)
             files.append(module)
             for symbol, crc in module_exports(module).items():
@@ -221,16 +242,17 @@ def main():
     p.add_argument("--avbtool", type=Path, required=True)
     a = p.parse_args()
     k, d = a.kernel_dir, a.image_dir
-    require((k/"a05m-kernel.release").read_text().strip() == RELEASE, "Kernel release mismatch")
     kernel = k/"Image.gz"
     kernel_hash = digest(kernel)
-    with gzip.open(kernel, "rb") as f:
-        require(f.read(64)[56:60] == b"ARM\x64", "Not an arm64 kernel image")
-        while f.read(1024*1024):
-            pass
+    raw = gzip.decompress(kernel.read_bytes())
+    require(raw[56:60] == b"ARM\x64", "Not an arm64 kernel image")
+    version = re.search(rb"Linux version ([^\x00\s]+) \(", raw)
+    require(version is not None, "Missing kernel release marker")
+    release = version.group(1).decode()
+    require(release.startswith("6.6.163-"), "Kernel release mismatch")
     manifest = json.loads((d/"image-build.json").read_text())
     require(manifest["device"] == DEVICE and manifest["kernel_sha256"] == kernel_hash, "Image bundle is not from this kernel")
-    require(manifest["module_symvers_sha256"] == digest(k/"a05m-Module.symvers"), "ABI metadata mismatch")
+    require(manifest["device_build_dist_sha256"] == digest(k/"device-build-dist.tar.gz"), "Device build archive mismatch")
     images = {name: d/(name+".img") for name in BASE}
     for name, image in images.items():
         require(image.is_file() and not image.is_symlink() and image.stat().st_size == BASE[name][0], "Missing or incorrectly sized image: "+name)
@@ -240,7 +262,7 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
         roots = {name: (ramdisk_modules(image,work/name) if name=="vendor_boot" else dlkm_modules(image,work/name)) for name,image in images.items()}
-        count = validate_modules(roots,k)
+        count = validate_modules(roots,k,release)
     # Fail closed: module and file checks do not establish AVB trust or device boot success.
     # Image producer must supply a recovery-ready set without changing verification settings.
     require(manifest.get("recovery_ready") is True, "Image producer did not certify recovery-ready images")
