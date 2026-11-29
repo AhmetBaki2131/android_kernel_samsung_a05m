@@ -2,6 +2,13 @@ name: Port SukiSU Nova kernel to LineageOS 6.6.163
 
 on:
   workflow_dispatch:
+    inputs:
+      source_only:
+        description: 'Only publish source; skip kernel compilation'
+        type: boolean
+        default: false
+
+run-name: ${{ inputs.source_only && 'A05m source publication only' || 'A05m kernel and GKI modules' }}
 
 permissions:
   contents: write
@@ -145,7 +152,17 @@ jobs:
             exit 1
           fi
 
+      - name: Record the source tree and complete source diff
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD^{tree} > /tmp/a05m-source-tree.txt
+          git rev-parse HEAD > /tmp/a05m-source-commit.txt
+          git diff --binary 9d865c8e0a4043410af4202da662753cd6529c21 HEAD > /tmp/a05m-final-source.patch
+          test -s /tmp/a05m-final-source.patch
+
       - name: Build LineageOS-compatible SukiSU Nova GKI
+        if: ${{ !inputs.source_only }}
         shell: bash
         run: |
           set -euo pipefail
@@ -249,14 +266,50 @@ jobs:
 
           cp "$image" /tmp/Image.gz
 
-      - name: Commit verified clean 6.6.163 source branch
+      - name: Publish verified 6.6.163 source tree without rewriting history
         shell: bash
         run: |
           set -euo pipefail
           rm -rf out kernel-build.log
           test -z "$(git status --porcelain)"
-          git branch -f lineage-6.6.163 HEAD
-          git push --force-with-lease origin HEAD:lineage-6.6.163
+          source_tree="$(git rev-parse HEAD^{tree})"
+          source_commit="$(git rev-parse HEAD)"
+          test "$source_tree" = "$(cat /tmp/a05m-source-tree.txt)"
+          target=refs/heads/lineage-6.6.163
+          tracking=refs/remotes/origin/lineage-6.6.163
+
+          # The AOSP build base is not in the personal repository. Publishing
+          # HEAD directly attempts to transfer unrelated upstream history.
+          # Publish a single snapshot with the identical source tree on top of
+          # the existing output branch, preserving its history.
+          git fetch --no-tags origin "$target:$tracking"
+          previous="$(git rev-parse "$tracking")"
+          if [[ "$(git rev-parse "$previous^{tree}")" == "$source_tree" ]]; then
+            publish_commit="$previous"
+          else
+            publish_commit="$(printf 'Publish exact verified Linux 6.6.163 source tree\n\nBuild source: %s\nAOSP base: 9d865c8e0a4043410af4202da662753cd6529c21\nTree: %s\n' "$source_commit" "$source_tree" | git commit-tree "$source_tree" -p "$previous")"
+          fi
+          test "$(git rev-parse "$publish_commit^{tree}")" = "$source_tree"
+
+          # Normal fast-forward push. A concurrent branch update is not
+          # overwritten. Retry transient server failures with bounded backoff.
+          for delay in 0 10 30; do
+            sleep "$delay"
+            remote="$(git ls-remote origin "$target" | awk '{print $1}')"
+            if [[ "$remote" == "$publish_commit" ]]; then break; fi
+            if [[ "$remote" != "$previous" ]]; then
+              echo "::error::Source branch changed concurrently; refusing to overwrite it."
+              exit 1
+            fi
+            if git push --porcelain origin "$publish_commit:$target"; then break; fi
+          done
+          remote="$(git ls-remote origin "$target" | awk '{print $1}')"
+          if [[ "$remote" != "$publish_commit" ]]; then
+            echo "::error::GitHub source publication failed; source diff and build artifacts will still be uploaded."
+            exit 1
+          fi
+          printf '%s\n' "$publish_commit" > /tmp/a05m-published-source-commit.txt
+          printf 'Published exact source tree: %s (%s)\n' "$source_tree" "$publish_commit"
 
       - name: Collect artifacts
         if: always()
@@ -267,6 +320,9 @@ jobs:
           cp -f /tmp/a05m-lineage-6.6.163.config artifacts/ 2>/dev/null || true
           cp -f /tmp/a05m-kernel.release artifacts/ 2>/dev/null || true
           cp -f /tmp/a05m-source-commit.txt artifacts/ 2>/dev/null || true
+          cp -f /tmp/a05m-source-tree.txt artifacts/ 2>/dev/null || true
+          cp -f /tmp/a05m-final-source.patch artifacts/ 2>/dev/null || true
+          cp -f /tmp/a05m-published-source-commit.txt artifacts/ 2>/dev/null || true
           cp -f /tmp/a05m-Module.symvers artifacts/ 2>/dev/null || true
           cp -f /tmp/a05m-modules.order artifacts/ 2>/dev/null || true
           cp -f /tmp/a05m-gki-modules.tar.gz artifacts/ 2>/dev/null || true
@@ -285,7 +341,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: a05m-lineage-sukisu-nova-6.6.163
+          name: ${{ inputs.source_only && 'a05m-lineage-6.6.163-source' || 'a05m-lineage-sukisu-nova-6.6.163' }}
           path: artifacts/
           if-no-files-found: warn
           retention-days: 14
