@@ -12,14 +12,14 @@ Official Linux 6.6 LTS kernel source tree for the **Samsung Galaxy A05** (`SM-A0
 | **Codename** | `a05m` |
 | **SoC / Chipset** | MediaTek Helio G85 (`MT6768` / `MT6769V/CZ`) |
 | **Architecture** | ARM64 (`aarch64`) - 2x Cortex-A75 & 6x Cortex-A55 |
-| **Kernel Version** | Linux `6.6.143` LTS (GKI Android 15 / 17 compatible) |
+| **Kernel Version** | Linux `6.6.142` LTS (GKI Android 15 / 17 compatible) |
 | **License** | **GNU General Public License v2 (GPL-2.0)** |
 
 ---
 
 ## ⚡ Features & Enhancements
 
-* **Linux 6.6.143 LTS Base:** Generic Kernel Image (GKI) compliant with Android 15 and Android 17 (PixelOS / LineageOS 24).
+* **Linux 6.6.142 LTS Base:** Generic Kernel Image (GKI) compliant with Android 15 and Android 17 (PixelOS / LineageOS 24).
 * **KernelSU Integrated:** Native kernel-level root solution using modern UAPI 5 IOCTL interface.
 * **SUSFS v1.5.5:** Advanced stealth subsystem for root and overlay cloaking (`CONFIG_KSU_SUSFS=y`).
 * **eBPF & Modern Networking:** Full support for Android 15+ network policing and BPF cgroup filtering.
@@ -30,7 +30,9 @@ Official Linux 6.6 LTS kernel source tree for the **Samsung Galaxy A05** (`SM-A0
 
 ## 🛠️ Building the Kernel
 
-This kernel uses Android's Bazel / Kleaf build system with hermetic Clang/LLVM toolchains:
+The `main` source tree declares Linux 6.6.142. The [LineageOS 6.6.163 CI workflow](.github/workflows/port-lineage-6.6.163.yml) targets a separately pinned upstream kernel revision and validates its GKI image. A successful GKI build alone does not verify compatibility with the device's vendor kernel modules or produce a complete flashable boot image.
+
+The following Bazel / Kleaf commands require a separate Android kernel workspace with the MediaTek device-module tree and matching toolchain:
 
 ```bash
 # Set up toolchain and Kleaf environment
