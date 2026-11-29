@@ -72,12 +72,27 @@ jobs:
             FETCH_HEAD:kernel_patches/50_add_susfs_in_gki-android15-6.6.patch \
             > /tmp/susfs-android15-6.6.patch
 
-          # Keep the hook patch and SUSFS implementation on the same pinned
-          # revision. The personal import predates the priority-UID helper used
-          # by the Android 15 / 6.6 syscall hooks.
+          # Keep the hook patch, implementation and public definitions on
+          # exactly the same pinned revision. Mixing the personal import's
+          # older headers with these Android 15 / 6.6 hooks causes unresolved
+          # symbols or incomplete priority-UID filter types.
           git -C /tmp/susfs4ksu show \
             FETCH_HEAD:kernel_patches/fs/susfs.c > fs/susfs.c
+          git -C /tmp/susfs4ksu show \
+            FETCH_HEAD:kernel_patches/include/linux/susfs.h \
+            > include/linux/susfs.h
+          git -C /tmp/susfs4ksu show \
+            FETCH_HEAD:kernel_patches/include/linux/susfs_def.h \
+            > include/linux/susfs_def.h
+
           grep -q 'bool susfs_is_priority_uid_filtered(uid_t uid)' fs/susfs.c
+          grep -q 'struct st_susfs_priority_uid_filter' include/linux/susfs.h
+          grep -q '^#define SUSFS_PRIORITY_UID_FILTER_BITMAP_LEN' \
+            include/linux/susfs_def.h
+          grep -q '^#define SUSFS_PRIORITY_UID_FILTER_MIN_UID' \
+            include/linux/susfs_def.h
+          grep -q '^#define SUSFS_PRIORITY_UID_FILTER_MAX_UID' \
+            include/linux/susfs_def.h
 
           git apply --3way --whitespace=fix /tmp/susfs-android15-6.6.patch
 
