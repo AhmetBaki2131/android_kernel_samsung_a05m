@@ -22,6 +22,13 @@ def main():
     if not release.startswith("6.6.163-"):
         raise SystemExit("Wrong kernel release")
     required = set(args.required.read_text().splitlines())
+    for partition in ('system_dlkm', 'vendor_dlkm'):
+        inventory = args.required.with_name(f'a05m-{partition}-modules.txt')
+        if not inventory.is_file():
+            raise SystemExit('Missing partition module inventory: ' + partition)
+        required.update(inventory.read_text().splitlines())
+    if len(required) != 448:
+        raise SystemExit('Unexpected complete partition module inventory')
     files = {}
     for path in sorted(args.dist.rglob("*.ko")):
         if path.name in required:
@@ -64,7 +71,7 @@ def main():
             crc, symbol = line.split()
             if known.get(symbol) != int(crc, 16):
                 raise SystemExit(f"Unresolved or incompatible symbol: {name}: {symbol}")
-    print(f"Verified {len(files)} required vendor_boot module names, releases and CRC dependencies.")
+    print(f"Verified {len(files)} required module names across vendor_boot, system_dlkm and vendor_dlkm, releases and CRC dependencies.")
     print("This is a static check, not a device boot or image-signature verification.")
 
 if __name__ == "__main__":
