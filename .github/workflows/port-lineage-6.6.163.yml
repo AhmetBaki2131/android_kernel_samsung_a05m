@@ -1,0 +1,114 @@
+name: Port A05 kernel to LineageOS 6.6.163
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: a05m-lineage-kernel-6.6.163
+  cancel-in-progress: false
+
+jobs:
+  port-and-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Check out personal 6.6.144 base
+        uses: actions/checkout@v4
+        with:
+          ref: lineage-6.6.163
+          fetch-depth: 0
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache clang flex git libelf-dev \
+            libssl-dev lld llvm make pahole python3 rsync xz-utils zstd
+
+      - name: Rebase personal changes onto official Android 6.6.163
+        shell: bash
+        env:
+          AOSP_144: 712c2cd5cdc1c35470b3142e46622c0a8decc7c4
+          AOSP_163: 9d865c8e0a4043410af4202da662753cd6529c21
+        run: |
+          set -euo pipefail
+          personal_sha="$(git rev-parse HEAD)"
+
+          git remote add aosp https://android.googlesource.com/kernel/common
+          git fetch --no-tags --filter=blob:none aosp "$AOSP_144" "$AOSP_163"
+
+          git diff --binary --no-renames "$AOSP_144" "$personal_sha" > /tmp/a05m-personal.patch
+          test -s /tmp/a05m-personal.patch
+
+          git checkout --detach "$AOSP_163"
+          if ! git apply --3way --whitespace=fix /tmp/a05m-personal.patch; then
+            find . -name '*.rej' -print
+            exit 1
+          fi
+
+          test "$(sed -n 's/^SUBLEVEL = //p' Makefile)" = "163"
+          test -f arch/arm64/configs/a05m-stock_defconfig
+          test -d drivers/kernelsu
+          test -f fs/susfs.c
+
+          if grep -RIl --exclude-dir=.git '<<<<<<<\|=======\|>>>>>>>' . > /tmp/conflict-markers.txt; then
+            echo "Unresolved conflict markers found:"
+            cat /tmp/conflict-markers.txt
+            exit 1
+          fi
+
+      - name: Build A05 GKI kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ARCH=arm64
+          export LLVM=1
+          export LLVM_IAS=1
+          export KBUILD_BUILD_USER=AhmetBaki2131
+          export KBUILD_BUILD_HOST=GitHub-Actions
+          export LOCALVERSION=-android15-8-a05m-lineage
+
+          ccache -M 8G
+          make O=out a05m-stock_defconfig
+          make O=out -j2 Image.gz 2>&1 | tee kernel-build.log
+
+          test -s out/arch/arm64/boot/Image.gz
+          grep '^CONFIG_KSU=' out/.config
+          grep '^CONFIG_KSU_SUSFS=' out/.config
+
+      - name: Commit clean 6.6.163 source branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git switch -C lineage-6.6.163
+          git add -A
+          git config user.name "AhmetBaki2131"
+          git config user.email "210170329+AhmetBaki2131@users.noreply.github.com"
+          git commit -m "a05m: port personal kernel to Android 6.6.163"
+          git push --force-with-lease origin HEAD:lineage-6.6.163
+
+      - name: Collect artifacts
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          cp -f kernel-build.log artifacts/ 2>/dev/null || true
+          cp -f out/.config artifacts/a05m-lineage-6.6.163.config 2>/dev/null || true
+          cp -f out/arch/arm64/boot/Image.gz artifacts/ 2>/dev/null || true
+          cp -f /tmp/a05m-personal.patch artifacts/ 2>/dev/null || true
+          cp -f /tmp/conflict-markers.txt artifacts/ 2>/dev/null || true
+          find . -name '*.rej' -exec cp --parents {} artifacts/ \; 2>/dev/null || true
+          sha256sum artifacts/* > artifacts/SHA256SUMS 2>/dev/null || true
+
+      - name: Upload kernel artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a05m-lineage-kernel-6.6.163
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 14
