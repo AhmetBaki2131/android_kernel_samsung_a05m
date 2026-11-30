@@ -1,0 +1,39 @@
+name: Recheck saved A05m build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/launch-a05m-verify.yml"
+  workflow_dispatch:
+    inputs:
+      device_run_id:
+        description: "Completed device build with preserved compiled outputs"
+        required: true
+        type: string
+        default: "46395347961"
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: a05m-verify-launch
+  cancel-in-progress: false
+
+jobs:
+  launch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Launch only existing-artifact verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.device_run_id || '46395347961' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN/artifacts" |
+            jq -e '.artifacts | any(.name == "a05m-device-build-intermediate" and .expired == false)' >/dev/null
+          gh workflow run verify-a05m-device-build.yml --repo "$GITHUB_REPOSITORY" --ref main -f "device_run_id=$BUILD_RUN"

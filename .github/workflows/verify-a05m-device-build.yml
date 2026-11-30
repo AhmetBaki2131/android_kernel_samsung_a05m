@@ -72,17 +72,34 @@ jobs:
             test "$(sha256sum "$image" | cut -d ' ' -f1)" = "$hash"
           done
           gzip -t "$kernel"
-          python3 scripts/a05m-device-output-check.py unpacked "$kernel" scripts/a05m-vendor-boot-modules.txt | tee verified/device-module-check.txt
+          python3 scripts/a05m-select-device-modules.py unpacked selected scripts
+          openssl x509 -inform DER -in selected/signing_key.x509 -noout -fingerprint -sha256 |
+            cmp - input/module-signing-certificate-fingerprint.txt
+          python3 scripts/a05m-device-output-check.py selected selected/Image.gz scripts/a05m-vendor-boot-modules.txt | tee verified/device-module-check.txt
+          cp selected/selected-modules.tsv verified/
           cp "$kernel" verified/Image.gz
           cp input/kernel.config input/a05m-source-tree.txt verified/
           for f in a05m-effective-source-tree.txt a05m-signing-path.patch a05m-kleaf-certificate.patch module-signing-certificate-fingerprint.txt; do
             if test -s "input/$f"; then cp "input/$f" verified/; fi
           done
-          cp input/device-build-dist.tar.gz verified/
+          # Only the exact validated bytes go into the downstream archive.
+          tar -C selected -czf verified/device-build-dist.tar.gz .
+          sha256sum input/device-build-dist.tar.gz > verified/raw-build-archive-sha256.txt
           # No partition images have been assembled or checked against the
           # installed ROM's verified-boot metadata. Keep this distinction explicit.
           printf '%s\n' 'Kernel and module build outputs only. Not a TWRP ZIP.' > verified/NOT-FLASHABLE.txt
           (cd verified && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+
+      - name: Preserve validation diagnostics if verification fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a05m-verification-diagnostics
+          path: |
+            selected/selected-modules.tsv
+            verified/device-module-check.txt
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload complete checked build inputs
         uses: actions/upload-artifact@v4

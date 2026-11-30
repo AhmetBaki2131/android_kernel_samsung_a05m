@@ -197,7 +197,9 @@ jobs:
           for option in CFI_CLANG SHADOW_CALL_STACK MODVERSIONS MODULE_SIG MODULE_SIG_PROTECT MODULE_SIG_ALL; do
             grep -qx "CONFIG_$option=y" checked-output/kernel.config
           done
-          python3 scripts/a05m-device-output-check.py "$dist" "$kernel" scripts/a05m-vendor-boot-modules.txt | tee checked-output/device-module-check.txt
+          python3 scripts/a05m-select-device-modules.py "$dist" selected scripts
+          cp selected/selected-modules.tsv checked-output/
+          python3 scripts/a05m-device-output-check.py selected selected/Image.gz scripts/a05m-vendor-boot-modules.txt | tee checked-output/device-module-check.txt
 
       - name: Preserve completed base kernel if a later build stage failed
         if: failure()
