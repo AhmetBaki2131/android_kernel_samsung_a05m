@@ -11,7 +11,7 @@ on:
         description: "Completed device build with preserved compiled outputs"
         required: true
         type: string
-        default: "46395347961"
+        default: "46406841399"
 
 permissions:
   contents: read
@@ -26,10 +26,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Launch existing-artifact verification with ARM64 ELF CRC reader
+      - name: Verify compact signed build without recompiling
         env:
           GH_TOKEN: ${{ github.token }}
-          BUILD_RUN: ${{ inputs.device_run_id || '46395347961' }}
+          BUILD_RUN: ${{ inputs.device_run_id || '46406841399' }}
         shell: bash
         run: |
           set -euo pipefail
