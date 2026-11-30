@@ -1,0 +1,36 @@
+name: A05m host image tools
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/a05m-image-tools.yml']
+permissions:
+  contents: read
+jobs:
+  tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Collect distribution EROFS utilities
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends erofs-utils
+          mkdir -p host-tools/bin host-tools/lib
+          dpkg-query -W erofs-utils > host-tools/package-version.txt
+          for tool in mkfs.erofs fsck.erofs dump.erofs; do
+            exe="$(command -v "$tool")"
+            cp "$exe" host-tools/bin/
+            ldd "$exe" | awk '/=> \/.*\.so/ {print $3}' | while read -r lib; do
+              case "$(basename "$lib")" in libc.so.*|libm.so.*|libpthread.so.*|libdl.so.*|librt.so.*) continue;; esac
+              cp -L "$lib" host-tools/lib/
+            done
+          done
+          (cd host-tools && find . -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: a05m-erofs-host-tools
+          path: host-tools/
+          retention-days: 7
+          if-no-files-found: error
