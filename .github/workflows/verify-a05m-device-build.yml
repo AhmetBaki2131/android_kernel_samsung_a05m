@@ -57,7 +57,7 @@ jobs:
             grep -qx "CONFIG_$option=y" input/kernel.config
           done
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends kmod
+          sudo apt-get install -y --no-install-recommends kmod openssl
           mkdir -p unpacked verified
           python3 - <<'PY'
           import tarfile

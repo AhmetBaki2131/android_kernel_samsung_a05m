@@ -6,6 +6,44 @@ import hashlib
 from pathlib import Path
 import re
 import subprocess
+import struct
+import tempfile
+
+def verify_signatures(dist, raw_kernel, files):
+    certs = list(dist.rglob("signing_key.x509"))
+    if not certs:
+        raise SystemExit("Missing base kernel module signing certificate")
+    blob = certs[0].read_bytes()
+    if any(p.read_bytes() != blob for p in certs):
+        raise SystemExit("Conflicting module signing certificates")
+    if blob not in raw_kernel:
+        raise SystemExit("Module certificate is not embedded in the compiled kernel")
+    magic = b"~Module signature appended~\n"
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        pem = root / "trusted.pem"
+        subprocess.run(["openssl", "x509", "-inform", "DER", "-in", str(certs[0]),
+                        "-out", str(pem)], check=True)
+        for name, (path, _) in sorted(files.items()):
+            data = path.read_bytes()
+            end = len(data) - len(magic) - 12
+            if end <= 0 or not data.endswith(magic):
+                raise SystemExit("Unsigned required module: " + name)
+            size = struct.unpack(">I", data[end + 8:end + 12])[0]
+            if data[end + 2] != 2 or not 0 < size < end:
+                raise SystemExit("Invalid PKCS#7 signature metadata: " + name)
+            sig = root / "module.der"
+            body = root / "module.payload"
+            sig.write_bytes(data[end-size:end])
+            body.write_bytes(data[:end-size])
+            result = subprocess.run(
+                ["openssl", "cms", "-verify", "-binary", "-inform", "DER",
+                 "-in", str(sig), "-content", str(body), "-nointern",
+                 "-certfile", str(pem), "-CAfile", str(pem), "-purpose", "any",
+                 "-out", "/dev/null"], capture_output=True, text=True)
+            if result.returncode:
+                raise SystemExit("Signature verification failed: " + name + ": " + result.stderr.strip())
+    print(f"Verified cryptographic signatures for {len(files)} required modules.")
 
 def main():
     p = argparse.ArgumentParser()
@@ -40,6 +78,7 @@ def main():
     missing = required - files.keys()
     if missing:
         raise SystemExit("Missing required modules: " + ", ".join(sorted(missing)))
+    verify_signatures(args.dist, raw, files)
     known = {}
     for table in sorted(set(args.dist.rglob("Module.symvers")) | set(args.dist.rglob("vmlinux.symvers"))):
         for line in table.read_text().splitlines():

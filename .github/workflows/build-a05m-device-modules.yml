@@ -142,7 +142,7 @@ jobs:
         run: |
           set -euo pipefail
           cd device-build
-          # Restore the five modules from the supplied ROM inventories.
+          # Restore the required modules and explicitly declare the core-control build output.
           # Retain the existing kernel security and compatibility requirements.
           python3 "$GITHUB_WORKSPACE/scripts/a05m-restore-device-modules.py" kernel/kernel_device_modules-6.6
           export EXT_DEFCONFIG=a05m-ci-protections.config

@@ -14,8 +14,12 @@ NEW = ('sig-key := $(or $(wildcard $(CONFIG_MODULE_SIG_KEY)),'
        '$(objtree)/$(CONFIG_MODULE_SIG_KEY))')
 
 CERT_OLD = 'quiet_cmd_sign = SIGN    $@'
-CERT_NEW = ('sig-cert := $(if $(KBUILD_MIXED_TREE),'
-            '$(KBUILD_MIXED_TREE)/signing_key.x509,certs/signing_key.x509)\n'
+# The configured MTK PEM contains both the private key and its X.509
+# certificate. External Kleaf actions do not always export KBUILD_MIXED_TREE.
+# Read the certificate from that very same PEM instead of assuming an OUT_DIR file.
+CERT_NEW = ('sig-cert := $(if $(filter mtk_signing_key.pem,$(notdir $(sig-key))),'
+            '$(sig-key),$(if $(KBUILD_MIXED_TREE),'
+            '$(KBUILD_MIXED_TREE)/signing_key.x509,certs/signing_key.x509))\n'
             + CERT_OLD)
 SIGN_OLD = '"$(sig-key)" certs/signing_key.x509 $@'
 SIGN_NEW = '"$(sig-key)" "$(sig-cert)" $@'
@@ -61,27 +65,31 @@ def signing_test(source):
         mixed = root / "mixed"
         for p in (src, out, mixed, out / "certs", out / "scripts"):
             p.mkdir()
-        key = src / "fixture.pem"
+        key = src / "mtk_signing_key.pem"
         cert = out / "certs/signing_key.x509"
         pem = root / "fixture-cert.pem"
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
                         "-nodes", "-days", "1", "-subj", "/CN=CI fixture",
                         "-keyout", str(key), "-out", str(pem)],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        key.write_bytes(key.read_bytes() + pem.read_bytes())
         subprocess.run(["openssl", "x509", "-in", str(pem), "-outform", "DER", "-out", str(cert)],
                        check=True)
         subprocess.run(["cc", str(source / "scripts/sign-file.c"), "-lcrypto",
                         "-o", str(out / "scripts/sign-file")], check=True)
         payload = b"test module bytes, not a real kernel module"
         module = out / "fixture.ko"
-        for is_mixed in (False, True):
-            if is_mixed:
+        for layout in ("normal", "mixed", "external"):
+            if layout == "mixed":
                 shutil.move(cert, mixed / cert.name)
+            elif layout == "external":
+                # The external action has neither certificate file nor mixed-tree env.
+                (mixed / cert.name).unlink()
             module.write_bytes(payload)
             # Use the exact Kbuild path expressions and actual signer.
             makefile = (
-                f"srctree := {src}\nobjtree := .\nCONFIG_MODULE_SIG_KEY := fixture.pem\n"
-                + (f"KBUILD_MIXED_TREE := {mixed}\n" if is_mixed else "")
+                f"srctree := {src}\nobjtree := .\nCONFIG_MODULE_SIG_KEY := mtk_signing_key.pem\n"
+                + (f"KBUILD_MIXED_TREE := {mixed}\n" if layout == "mixed" else "")
                 + NEW + "\n" + CERT_NEW + "\n"
                 + "all: fixture.ko\n.PHONY: FORCE\n"
                 + "fixture.ko: FORCE\n\t@scripts/sign-file sha256 "
@@ -104,7 +112,7 @@ def signing_test(source):
                             "-certfile", str(pem), "-CAfile", str(pem), "-purpose", "any",
                             "-out", str(root / "verified")], check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        print("Verified actual module signatures in normal and mixed output layouts.")
+        print("Verified actual module signatures in normal, mixed and external output layouts.")
 
 def main():
     p = argparse.ArgumentParser()
@@ -133,7 +141,12 @@ def main():
     if mgk_text.count(OUT_OLD) != 1:
         raise SystemExit("Unexpected base kernel output declaration")
     signing_test(source)
-    path.write_text(text.replace(OLD, NEW).replace(CERT_OLD, CERT_NEW).replace(SIGN_OLD, SIGN_NEW))
+    ignore_external_signing_errors = "$(if $(KBUILD_EXTMOD),|| true)"
+    if text.count(ignore_external_signing_errors) != 1:
+        raise SystemExit("Unexpected external module signing error handling")
+    path.write_text(text.replace(OLD, NEW).replace(CERT_OLD, CERT_NEW)
+                    .replace(SIGN_OLD, SIGN_NEW)
+                    .replace(ignore_external_signing_errors, ""))
     # Kleaf copies base kernel outs into KBUILD_MIXED_TREE by basename.
     # Carry the exact public certificate embedded in the base kernel.
     mgk.write_text(mgk_text.replace(OUT_OLD, OUT_NEW))

@@ -20,6 +20,7 @@ for module in (
     "drivers/misc/mediatek/perf_common/mtk_perf_common.ko",
     "drivers/misc/mediatek/sched/cpufreq_sugov_ext.ko",
     "drivers/misc/mediatek/sched/scheduler.ko",
+    "drivers/misc/mediatek/sched/mtk_core_ctl.ko",
     "drivers/misc/mediatek/task_turbo/task_turbo.ko",
 ):
     disabled = '#   "' + module + '",'
@@ -57,4 +58,4 @@ options = (
     "CONFIG_MTK_PERF_COMMON=m",
 )
 (configs / "a05m-ci-protections.config").write_text("\n".join(options) + "\n")
-print("Restored five required module configurations and Bazel outputs.")
+print("Restored required module configurations and their additional core-control build output.")
