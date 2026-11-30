@@ -95,7 +95,7 @@ jobs:
           fetch_pinned device-build/vendor/mediatek/kernel_modules https://github.com/rsuntk/android_kernel_samsung_a05m-vendor_modules.git 1a9bda0652b9d228b51fd191af55b67090cf23e3
           test -f device-build/build_kernel.sh
 
-      - name: Repair and preflight source-relative module signing
+      - name: Repair signing and strip debug before module signing
         shell: bash
         run: |
           set -euo pipefail
@@ -199,6 +199,7 @@ jobs:
           done
           python3 scripts/a05m-select-device-modules.py "$dist" selected scripts
           cp selected/selected-modules.tsv checked-output/
+          python3 scripts/a05m-module-size-check.py selected scripts 2>&1 | tee checked-output/module-size-check.txt
           python3 scripts/a05m-device-output-check.py selected selected/Image.gz scripts/a05m-vendor-boot-modules.txt | tee checked-output/device-module-check.txt
 
       - name: Preserve completed base kernel if a later build stage failed

@@ -25,6 +25,8 @@ SIGN_OLD = '"$(sig-key)" certs/signing_key.x509 $@'
 SIGN_NEW = '"$(sig-key)" "$(sig-cert)" $@'
 OUT_OLD = 'outs = DEFAULT_GKI_OUTS,'
 OUT_NEW = 'outs = DEFAULT_GKI_OUTS + ["certs/signing_key.x509"],'
+STRIP_OLD = "strip_modules = False,"
+STRIP_NEW = "strip_modules = True,"
 
 def self_test():
     with tempfile.TemporaryDirectory() as temp:
@@ -140,6 +142,12 @@ def main():
     mgk_text = mgk.read_text()
     if mgk_text.count(OUT_OLD) != 1:
         raise SystemExit("Unexpected base kernel output declaration")
+    # The pinned mixed-kernel rule also controls external modules_install.
+    # Kbuild must strip debug sections BEFORE appending the private signature.
+    if mgk_text.count(STRIP_OLD) != 1 or STRIP_NEW in mgk_text:
+        raise SystemExit("Unexpected mixed-kernel module strip setting")
+    if text.count("$(call cmd,strip)\n\t$(call cmd,sign)") != 1:
+        raise SystemExit("Unexpected Kbuild strip/sign order")
     signing_test(source)
     ignore_external_signing_errors = "$(if $(KBUILD_EXTMOD),|| true)"
     if text.count(ignore_external_signing_errors) != 1:
@@ -149,8 +157,8 @@ def main():
                     .replace(ignore_external_signing_errors, ""))
     # Kleaf copies base kernel outs into KBUILD_MIXED_TREE by basename.
     # Carry the exact public certificate embedded in the base kernel.
-    mgk.write_text(mgk_text.replace(OUT_OLD, OUT_NEW))
-    print('Signing path corrected; original key, certificate and enforcement retained.')
+    mgk.write_text(mgk_text.replace(OUT_OLD, OUT_NEW).replace(STRIP_OLD, STRIP_NEW))
+    print('Signing path corrected; original key, certificate and enforcement retained. Debug sections will be stripped before signing.')
 
 if __name__ == '__main__':
     main()
