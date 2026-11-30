@@ -26,6 +26,7 @@ import subprocess
 import tarfile
 import tempfile
 import zipfile
+from a05m_module_elf import module_exports, module_versions
 
 DEVICE = "a05m"
 # The original images supplied for this exact LineageOS installation.
@@ -112,23 +113,6 @@ def symvers(path):
         require(symbol not in exports or exports[symbol] == crc, "Conflicting symbol CRC: "+symbol)
         exports[symbol] = crc
     require(exports, "Empty Module.symvers")
-    return exports
-
-def module_versions(path):
-    out = cmd("modprobe", "--show-modversions", str(path))
-    versions = {}
-    for line in out.splitlines():
-        crc, symbol = line.split()
-        versions[symbol] = int(crc, 16)
-    require(versions, "Missing version table: "+path.name)
-    return versions
-
-def module_exports(path):
-    out = cmd("modprobe", "--show-exports", str(path))
-    exports = {}
-    for line in out.splitlines():
-        crc, symbol = line.split()
-        exports[symbol] = int(crc,16)
     return exports
 
 def validate_modules(roots, kernel, release):

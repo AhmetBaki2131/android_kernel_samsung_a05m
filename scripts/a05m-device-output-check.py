@@ -8,6 +8,7 @@ import re
 import subprocess
 import struct
 import tempfile
+from a05m_module_elf import module_exports, module_versions
 
 def verify_signatures(dist, raw_kernel, files):
     certs = list(dist.rglob("signing_key.x509"))
@@ -93,9 +94,7 @@ def main():
         return subprocess.check_output(argv, text=True).strip()
     # Device-module exports also participate in dependency resolution.
     for path, _ in files.values():
-        for line in query("modprobe", "--show-exports", str(path)).splitlines():
-            crc, symbol = line.split()
-            value = int(crc, 16)
+        for symbol, value in module_exports(path).items():
             if symbol in known and known[symbol] != value:
                 raise SystemExit("Inconsistent exported CRC: " + symbol)
             known[symbol] = value
@@ -103,12 +102,9 @@ def main():
         vermagic = query("modinfo", "-F", "vermagic", str(path)).split()
         if not vermagic or vermagic[0] != release or "modversions" not in vermagic:
             raise SystemExit("Vermagic mismatch: " + name)
-        versions = query("modprobe", "--show-modversions", str(path)).splitlines()
-        if not versions:
-            raise SystemExit("Missing CRC metadata: " + name)
-        for line in versions:
-            crc, symbol = line.split()
-            if known.get(symbol) != int(crc, 16):
+        versions = module_versions(path)
+        for symbol, crc in versions.items():
+            if known.get(symbol) != crc:
                 raise SystemExit(f"Unresolved or incompatible symbol: {name}: {symbol}")
     print(f"Verified {len(files)} required module names across vendor_boot, system_dlkm and vendor_dlkm, releases and CRC dependencies.")
     print("This is a static check, not a device boot or image-signature verification.")
