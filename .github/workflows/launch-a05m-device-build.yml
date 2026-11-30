@@ -1,0 +1,42 @@
+name: Launch A05m device build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/launch-a05m-device-build.yml"
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Completed run containing the prepared A05m source artifact"
+        required: true
+        default: "46314258018"
+        type: string
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: a05m-build-launch
+  cancel-in-progress: false
+
+jobs:
+  launch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Start the current main device build using saved source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source_run_id || '46314258018' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/artifacts" |
+            jq -e '.artifacts | any(.name == "a05m-lineage-6.6.163-source" and .expired == false)' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build-a05m-device-modules.yml/runs?branch=main&per_page=30" |
+            jq -e '.workflow_runs | all(.status == "completed")' >/dev/null
+          gh workflow run build-a05m-device-modules.yml --repo "$GITHUB_REPOSITORY" --ref main -f "source_run_id=$SOURCE_RUN"
+          echo "Requested current device build with verified saved source." >> "$GITHUB_STEP_SUMMARY"
