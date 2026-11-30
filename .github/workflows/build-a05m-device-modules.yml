@@ -100,12 +100,30 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p checked-output
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc make openssl libssl-dev
           python3 scripts/a05m-repair-signing-path.py device-build
+          # Generate one private key for this build, shared by both kernel stages.
+          # Never publish the PEM, even in diagnostics.
+          key=device-build/kernel/kernel_device_modules-6.6/certs/mtk_signing_key.pem
+          (
+            umask 077
+            tmp="$(mktemp -d)"
+            trap 'rm -rf "$tmp"' EXIT
+            openssl req -new -newkey rsa:4096 -nodes -x509 -sha256 -days 3650 \
+              -subj '/CN=A05m private CI module signing/' \
+              -keyout "$tmp/key.pem" -out "$tmp/cert.pem" >/dev/null 2>&1
+            cat "$tmp/key.pem" "$tmp/cert.pem" > "$tmp/combined.pem"
+            install -m 600 "$tmp/combined.pem" "$key"
+            openssl x509 -in "$tmp/cert.pem" -noout -fingerprint -sha256 > checked-output/module-signing-certificate-fingerprint.txt
+          )
+          git -C device-build diff -- kernel/build/bazel_mgk_rules/mgk.bzl > checked-output/a05m-kleaf-certificate.patch
+          test -s checked-output/a05m-kleaf-certificate.patch
           git -C device-build/kernel-6.6 diff -- scripts/Makefile.modinst > checked-output/a05m-signing-path.patch
           test -s checked-output/a05m-signing-path.patch
           git -C device-build/kernel-6.6 add scripts/Makefile.modinst
           git -C device-build/kernel-6.6 write-tree > checked-output/a05m-effective-source-tree.txt
-          git -C device-build/kernel-6.6 -c user.name=CI -c user.email=ci@example.invalid commit -m "Resolve source-relative signing key during modules_install"
+          git -C device-build/kernel-6.6 -c user.name=CI -c user.email=ci@example.invalid commit -m "Resolve source-relative signing key and base-kernel signing certificate"
 
       - name: Install build dependencies and pinned upstream toolchain
         shell: bash
@@ -139,7 +157,7 @@ jobs:
           mkdir -p checked-output
           printf '%s\n' 'Intermediate device build outputs only. No recovery images or flashable ZIP have been verified.' > checked-output/NOT-FLASHABLE.txt
           cp source-input/a05m-source-tree.txt checked-output/
-          find "$dist" -type f \( -name "*.ko" -o -name Image.gz -o -name Module.symvers -o -name vmlinux.symvers -o -name ".config" -o -name "modules.*" -o -name "*.dtb" -o -name "*.dtbo" \) -printf "%P\0" |
+          find "$dist" -type f \( -name "*.ko" -o -name Image.gz -o -name Module.symvers -o -name vmlinux.symvers -o -name signing_key.x509 -o -name ".config" -o -name "modules.*" -o -name "*.dtb" -o -name "*.dtbo" \) -printf "%P\0" |
             tar -C "$dist" --null -T - -czf checked-output/device-build-dist.tar.gz
           gzip -t checked-output/device-build-dist.tar.gz
           printf '%s\n' 'Compilation completed; archive retained before validation.' > checked-output/build-completed.txt
@@ -164,6 +182,11 @@ jobs:
             exit 1
           fi
           test -n "$(find "$dist" -type f \( -name Module.symvers -o -name vmlinux.symvers \) -print -quit)"
+          mapfile -t certs < <(find "$dist" -type f -name signing_key.x509 | sort)
+          test "${#certs[@]}" -gt 0
+          for cert in "${certs[@]}"; do
+            openssl x509 -inform DER -in "$cert" -noout -fingerprint -sha256 | cmp - checked-output/module-signing-certificate-fingerprint.txt
+          done
           mapfile -t kernels < <(find "$dist" -type f -name Image.gz | sort)
           test "${#kernels[@]}" -gt 0
           kernel="${kernels[0]}"
@@ -176,12 +199,26 @@ jobs:
           done
           python3 scripts/a05m-device-output-check.py "$dist" "$kernel" scripts/a05m-vendor-boot-modules.txt | tee checked-output/device-module-check.txt
 
+      - name: Preserve completed base kernel if a later build stage failed
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p checked-output
+          base=device-build/out/target/product/a05m/obj/KLEAF_OBJ/bazel/output_user_root/output_base/execroot/__main__/bazel-out/k8-fastbuild/bin/kernel_device_modules-6.6/mgk_64_k66_kernel_aarch64.user
+          if test -s "$base/Image.gz"; then
+            printf '%s\n' 'Partial base kernel only. Not verified or flashable. No private signing key included.' > checked-output/PARTIAL-BUILD.txt
+            find "$base" -type f \( -name Image.gz -o -name vmlinux.symvers -o -name Module.symvers -o -name signing_key.x509 -o -name .config -o -name '*.ko' -o -name 'modules.*' \) -printf '%P\0' |
+              tar -C "$base" --null -T - -czf checked-output/partial-base-build.tar.gz
+          fi
+
       - name: Preserve build logs and diagnostic files
         if: always()
         shell: bash
         run: |
           mkdir -p checked-output
           cp "$RUNNER_TEMP/a05m-device-build.log" checked-output/ 2>/dev/null || true
+          rm -f device-build/kernel/kernel_device_modules-6.6/certs/mtk_signing_key.pem
           (cd checked-output && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS)
 
       - uses: actions/upload-artifact@v4

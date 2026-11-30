@@ -3,6 +3,8 @@
 import argparse
 from pathlib import Path
 import subprocess
+import shutil
+import struct
 import tempfile
 
 OLD = 'sig-key := $(if $(wildcard $(CONFIG_MODULE_SIG_KEY)),,$(objtree)/)$(CONFIG_MODULE_SIG_KEY)'
@@ -10,6 +12,15 @@ NEW = ('sig-key := $(or $(wildcard $(CONFIG_MODULE_SIG_KEY)),'
        '$(wildcard $(objtree)/$(CONFIG_MODULE_SIG_KEY)),'
        '$(wildcard $(srctree)/$(CONFIG_MODULE_SIG_KEY)),'
        '$(objtree)/$(CONFIG_MODULE_SIG_KEY))')
+
+CERT_OLD = 'quiet_cmd_sign = SIGN    $@'
+CERT_NEW = ('sig-cert := $(if $(KBUILD_MIXED_TREE),'
+            '$(KBUILD_MIXED_TREE)/signing_key.x509,certs/signing_key.x509)\n'
+            + CERT_OLD)
+SIGN_OLD = '"$(sig-key)" certs/signing_key.x509 $@'
+SIGN_NEW = '"$(sig-key)" "$(sig-cert)" $@'
+OUT_OLD = 'outs = DEFAULT_GKI_OUTS,'
+OUT_NEW = 'outs = DEFAULT_GKI_OUTS + ["certs/signing_key.x509"],'
 
 def self_test():
     with tempfile.TemporaryDirectory() as temp:
@@ -41,6 +52,60 @@ def self_test():
         if (obj / found).resolve() != object_key.resolve():
             raise SystemExit('Object-tree signing path test failed')
 
+def signing_test(source):
+    """Verify both normal and mixed signing with the pinned sign-file implementation."""
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        src = root / "source"
+        out = root / "output"
+        mixed = root / "mixed"
+        for p in (src, out, mixed, out / "certs", out / "scripts"):
+            p.mkdir()
+        key = src / "fixture.pem"
+        cert = out / "certs/signing_key.x509"
+        pem = root / "fixture-cert.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
+                        "-nodes", "-days", "1", "-subj", "/CN=CI fixture",
+                        "-keyout", str(key), "-out", str(pem)],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["openssl", "x509", "-in", str(pem), "-outform", "DER", "-out", str(cert)],
+                       check=True)
+        subprocess.run(["cc", str(source / "scripts/sign-file.c"), "-lcrypto",
+                        "-o", str(out / "scripts/sign-file")], check=True)
+        payload = b"test module bytes, not a real kernel module"
+        module = out / "fixture.ko"
+        for is_mixed in (False, True):
+            if is_mixed:
+                shutil.move(cert, mixed / cert.name)
+            module.write_bytes(payload)
+            # Use the exact Kbuild path expressions and actual signer.
+            makefile = (
+                f"srctree := {src}\nobjtree := .\nCONFIG_MODULE_SIG_KEY := fixture.pem\n"
+                + (f"KBUILD_MIXED_TREE := {mixed}\n" if is_mixed else "")
+                + NEW + "\n" + CERT_NEW + "\n"
+                + "all: fixture.ko\n.PHONY: FORCE\n"
+                + "fixture.ko: FORCE\n\t@scripts/sign-file sha256 "
+                + SIGN_NEW + "\n"
+            )
+            subprocess.run(["make", "-s", "-f", "-"], input=makefile, text=True,
+                           cwd=out, check=True)
+            data = module.read_bytes()
+            magic = b"~Module signature appended~\n"
+            if not data.endswith(magic):
+                raise SystemExit("Module signature was not appended")
+            length = struct.unpack(">I", data[-len(magic)-4:-len(magic)])[0]
+            end = len(data) - len(magic) - 12
+            if data[:end-length] != payload:
+                raise SystemExit("Unexpected signed module content")
+            (root / "signature.der").write_bytes(data[end-length:end])
+            (root / "payload").write_bytes(payload)
+            subprocess.run(["openssl", "cms", "-verify", "-binary", "-inform", "DER",
+                            "-in", str(root / "signature.der"), "-content", str(root / "payload"),
+                            "-certfile", str(pem), "-CAfile", str(pem), "-purpose", "any",
+                            "-out", str(root / "verified")], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print("Verified actual module signatures in normal and mixed output layouts.")
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('workspace', type=Path, nargs='?')
@@ -61,7 +126,17 @@ def main():
     text = path.read_text()
     if text.count(OLD) != 1 or NEW in text:
         raise SystemExit('Unexpected kernel module-install source')
-    path.write_text(text.replace(OLD, NEW))
+    if text.count(CERT_OLD) != 1 or text.count(SIGN_OLD) != 1:
+        raise SystemExit("Unexpected module signing certificate command")
+    mgk = root / "kernel/build/bazel_mgk_rules/mgk.bzl"
+    mgk_text = mgk.read_text()
+    if mgk_text.count(OUT_OLD) != 1:
+        raise SystemExit("Unexpected base kernel output declaration")
+    signing_test(source)
+    path.write_text(text.replace(OLD, NEW).replace(CERT_OLD, CERT_NEW).replace(SIGN_OLD, SIGN_NEW))
+    # Kleaf copies base kernel outs into KBUILD_MIXED_TREE by basename.
+    # Carry the exact public certificate embedded in the base kernel.
+    mgk.write_text(mgk_text.replace(OUT_OLD, OUT_NEW))
     print('Signing path corrected; original key, certificate and enforcement retained.')
 
 if __name__ == '__main__':

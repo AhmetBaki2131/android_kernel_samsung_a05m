@@ -75,6 +75,9 @@ jobs:
           python3 scripts/a05m-device-output-check.py unpacked "$kernel" scripts/a05m-vendor-boot-modules.txt | tee verified/device-module-check.txt
           cp "$kernel" verified/Image.gz
           cp input/kernel.config input/a05m-source-tree.txt verified/
+          for f in a05m-effective-source-tree.txt a05m-signing-path.patch a05m-kleaf-certificate.patch module-signing-certificate-fingerprint.txt; do
+            if test -s "input/$f"; then cp "input/$f" verified/; fi
+          done
           cp input/device-build-dist.tar.gz verified/
           # No partition images have been assembled or checked against the
           # installed ROM's verified-boot metadata. Keep this distinction explicit.
