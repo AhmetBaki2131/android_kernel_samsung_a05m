@@ -27,7 +27,7 @@ jobs:
               cp -L "$lib" host-tools/lib/
             done
           done
-          (cd host-tools && find . -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          (cd host-tools && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: a05m-erofs-host-tools
