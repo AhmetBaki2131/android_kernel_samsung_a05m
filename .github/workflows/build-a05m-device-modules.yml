@@ -95,6 +95,18 @@ jobs:
           fetch_pinned device-build/vendor/mediatek/kernel_modules https://github.com/rsuntk/android_kernel_samsung_a05m-vendor_modules.git 1a9bda0652b9d228b51fd191af55b67090cf23e3
           test -f device-build/build_kernel.sh
 
+      - name: Repair and preflight source-relative module signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p checked-output
+          python3 scripts/a05m-repair-signing-path.py device-build
+          git -C device-build/kernel-6.6 diff -- scripts/Makefile.modinst > checked-output/a05m-signing-path.patch
+          test -s checked-output/a05m-signing-path.patch
+          git -C device-build/kernel-6.6 add scripts/Makefile.modinst
+          git -C device-build/kernel-6.6 write-tree > checked-output/a05m-effective-source-tree.txt
+          git -C device-build/kernel-6.6 -c user.name=CI -c user.email=ci@example.invalid commit -m "Resolve source-relative signing key during modules_install"
+
       - name: Install build dependencies and pinned upstream toolchain
         shell: bash
         run: |
