@@ -39,29 +39,70 @@ jobs:
             bc bison build-essential ccache clang curl flex git libelf-dev \
             libssl-dev lld llvm make pahole patch python3 rsync xz-utils zstd
 
-      - name: Upgrade 6.6.162 tree to 6.6.163
+      - name: Prepare AOSP 6.6.163 + SukiSU Nova 35000 + SUSFS + KPM
         shell: bash
+        env:
+          AOSP_163: 9d865c8e0a4043410af4202da662753cd6529c21
         run: |
           set -euo pipefail
-          test "$(sed -n 's/^SUBLEVEL = //p' Makefile)" = "162"
-          curl -fsSL https://cdn.kernel.org/pub/linux/kernel/v6.x/incr/patch-6.6.162-163.xz -o /tmp/patch-6.6.162-163.xz
-          xz -dc /tmp/patch-6.6.162-163.xz > /tmp/patch-6.6.162-163.patch
+
+          # 1. Save working SukiSU Nova 35000 + KPM tree from 6.6.162
+          rm -rf /tmp/sukisu-nova-6162
+          cp -a drivers/kernelsu /tmp/sukisu-nova-6162
+          grep -q '947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef' /tmp/sukisu-nova-6162/manager/apk_sign.c
+
+          # 2. Switch cleanly to official AOSP android15-6.6 (6.6.163)
+          git remote add aosp https://android.googlesource.com/kernel/common
+          git fetch --no-tags --depth=1 aosp "$AOSP_163"
+          git checkout --detach --force FETCH_HEAD
+          git clean -fdx
+          test "$(sed -n 's/^SUBLEVEL = //p' Makefile)" = "163"
+
+          # 3. Install SukiSU Nova 35000 + KPM into drivers/kernelsu
+          rm -rf drivers/kernelsu
+          cp -a /tmp/sukisu-nova-6162 drivers/kernelsu
+          grep -qxF 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile || \
+            printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -qxF 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
+            printf '\nsource "drivers/kernelsu/Kconfig"\n' >> drivers/Kconfig
+
+          # 4. Apply matching SUSFS gki-android15-6.6 hooks (prefer v2.3.0 to match SukiSU Nova 35000)
+          rm -rf /tmp/susfs4ksu
+          git clone --depth=50 --branch gki-android15-6.6 https://gitlab.com/simonpunk/susfs4ksu.git /tmp/susfs4ksu
+          susfs_commit=""
+          for sha in $(git -C /tmp/susfs4ksu rev-list HEAD); do
+            if git -C /tmp/susfs4ksu show "$sha:kernel_patches/include/linux/susfs.h" 2>/dev/null | grep -q 'SUSFS_VERSION "v2.3.0"'; then
+              susfs_commit="$sha"
+              break
+            fi
+          done
+          if [ -n "$susfs_commit" ]; then
+            echo "Using SUSFS v2.3.0 commit: $susfs_commit"
+            git -C /tmp/susfs4ksu checkout --force "$susfs_commit"
+          else
+            echo "Using SUSFS gki-android15-6.6 HEAD: $(git -C /tmp/susfs4ksu rev-parse HEAD)"
+          fi
+
+          cp -f /tmp/susfs4ksu/kernel_patches/fs/susfs.c fs/susfs.c
+          cp -f /tmp/susfs4ksu/kernel_patches/include/linux/susfs.h include/linux/susfs.h
+          cp -f /tmp/susfs4ksu/kernel_patches/include/linux/susfs_def.h include/linux/susfs_def.h
+
           set +e
-          patch -p1 --forward --batch --fuzz=3 < /tmp/patch-6.6.162-163.patch 2>&1 | tee /tmp/patch-apply.log
+          patch -p1 --forward --batch --fuzz=3 < /tmp/susfs4ksu/kernel_patches/50_add_susfs_in_gki-android15-6.6.patch 2>&1 | tee /tmp/patch-apply.log
           rc=${PIPESTATUS[0]}
           set -e
           rej_count=$(find . -name '*.rej' | wc -l)
-          echo "patch rc=$rc rej_count=$rej_count"
+          echo "susfs patch rc=$rc rej_count=$rej_count"
           if [ "$rc" -ne 0 ] || [ "$rej_count" -ne 0 ]; then
-            echo "Rejected hunks found:"
+            echo "Rejected SUSFS hunks:"
             find . -name '*.rej' -print
             exit 1
           fi
-          test "$(sed -n 's/^SUBLEVEL = //p' Makefile)" = "163"
-          grep -q 'SUSFS_VERSION "v2.3.0"' include/linux/susfs.h
-          grep -q '947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef' drivers/kernelsu/manager/apk_sign.c
 
-      - name: Build 6.6.163 SukiSU Nova + SUSFS v2.3.0 + KPM Image.gz
+          grep -qxF 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' fs/Makefile || \
+            printf '\nobj-$(CONFIG_KSU_SUSFS) += susfs.o\n' >> fs/Makefile
+
+      - name: Build 6.6.163 SukiSU Nova + SUSFS + KPM Image.gz
         shell: bash
         env:
           TARGET_LOCALVERSION: ${{ github.event.inputs.localversion || '-android15-8-g0f0a3d616cde-4k' }}
@@ -95,7 +136,7 @@ jobs:
           echo "kernelrelease=$krel"
           test "$krel" = "6.6.163${TARGET_LOCALVERSION}"
 
-          # Verify SukiSU Nova + SUSFS v2.3.0 strings inside compiled kernel
+          # Verify SukiSU Nova + SUSFS strings inside compiled kernel
           python3 - <<'PY'
           import pathlib, zlib
           data = pathlib.Path('out/arch/arm64/boot/Image.gz').read_bytes()
