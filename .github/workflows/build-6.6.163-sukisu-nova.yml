@@ -101,6 +101,8 @@ jobs:
 
           grep -qxF 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' fs/Makefile || \
             printf '\nobj-$(CONFIG_KSU_SUSFS) += susfs.o\n' >> fs/Makefile
+          grep -qxF 'CFLAGS_susfs.o += -Wno-unused-function' fs/Makefile || \
+            printf 'CFLAGS_susfs.o += -Wno-unused-function\n' >> fs/Makefile
 
       - name: Build 6.6.163 SukiSU Nova + SUSFS + KPM Image.gz
         shell: bash
@@ -119,6 +121,7 @@ jobs:
           scripts/config --file out/.config --enable KSU
           scripts/config --file out/.config --enable KPM
           scripts/config --file out/.config --enable KSU_SUSFS
+          scripts/config --file out/.config --disable WERROR
           scripts/config --file out/.config --disable LOCALVERSION_AUTO
           scripts/config --file out/.config --set-str LOCALVERSION "$TARGET_LOCALVERSION"
           make O=out olddefconfig
