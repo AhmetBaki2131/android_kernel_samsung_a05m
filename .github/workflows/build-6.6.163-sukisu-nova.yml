@@ -1,0 +1,137 @@
+name: Build 6.6.163 SukiSU Nova + SUSFS v2.3.0 + KPM (a05m)
+
+on:
+  workflow_dispatch:
+    inputs:
+      localversion:
+        description: 'Exact LOCALVERSION suffix matching DLKM vermagic'
+        required: false
+        default: '-android15-8-g0f0a3d616cde-4k'
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/build-6.6.163-sukisu-nova.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: a05m-6.6.163-sukisu-nova
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+
+    steps:
+      - name: Check out working 6.6.162 SukiSU Nova + SUSFS v2.3.0 + KPM branch
+        uses: actions/checkout@v4
+        with:
+          ref: 6.6.162
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache clang curl flex git libelf-dev \
+            libssl-dev lld llvm make pahole patch python3 rsync xz-utils zstd
+
+      - name: Upgrade 6.6.162 tree to 6.6.163
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(sed -n 's/^SUBLEVEL = //p' Makefile)" = "162"
+          curl -fsSL https://cdn.kernel.org/pub/linux/kernel/v6.x/incr/patch-6.6.162-163.xz -o /tmp/patch-6.6.162-163.xz
+          xz -dc /tmp/patch-6.6.162-163.xz > /tmp/patch-6.6.162-163.patch
+          set +e
+          patch -p1 --forward --batch --fuzz=3 < /tmp/patch-6.6.162-163.patch 2>&1 | tee /tmp/patch-apply.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          rej_count=$(find . -name '*.rej' | wc -l)
+          echo "patch rc=$rc rej_count=$rej_count"
+          if [ "$rc" -ne 0 ] || [ "$rej_count" -ne 0 ]; then
+            echo "Rejected hunks found:"
+            find . -name '*.rej' -print
+            exit 1
+          fi
+          test "$(sed -n 's/^SUBLEVEL = //p' Makefile)" = "163"
+          grep -q 'SUSFS_VERSION "v2.3.0"' include/linux/susfs.h
+          grep -q '947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef' drivers/kernelsu/manager/apk_sign.c
+
+      - name: Build 6.6.163 SukiSU Nova + SUSFS v2.3.0 + KPM Image.gz
+        shell: bash
+        env:
+          TARGET_LOCALVERSION: ${{ github.event.inputs.localversion || '-android15-8-g0f0a3d616cde-4k' }}
+        run: |
+          set -euo pipefail
+          export ARCH=arm64
+          export LLVM=1
+          export LLVM_IAS=1
+          export KBUILD_BUILD_USER=AhmetBaki2131
+          export KBUILD_BUILD_HOST=GitHub-Actions
+
+          ccache -M 8G
+          make O=out gki_defconfig
+          scripts/config --file out/.config --enable KSU
+          scripts/config --file out/.config --enable KPM
+          scripts/config --file out/.config --enable KSU_SUSFS
+          scripts/config --file out/.config --disable LOCALVERSION_AUTO
+          scripts/config --file out/.config --set-str LOCALVERSION "$TARGET_LOCALVERSION"
+          make O=out olddefconfig
+
+          grep '^CONFIG_KSU=y' out/.config
+          grep '^CONFIG_KPM=y' out/.config
+          grep '^CONFIG_KSU_SUSFS=y' out/.config
+          grep "^CONFIG_LOCALVERSION=\"$TARGET_LOCALVERSION\"" out/.config
+
+          make O=out -j"$(nproc)" headers_install || true
+          make O=out -j"$(nproc)" Image.gz 2>&1 | tee /tmp/kernel-build.log
+
+          test -s out/arch/arm64/boot/Image.gz
+          krel="$(make -s O=out kernelrelease)"
+          echo "kernelrelease=$krel"
+          test "$krel" = "6.6.163${TARGET_LOCALVERSION}"
+
+          # Verify SukiSU Nova + SUSFS v2.3.0 strings inside compiled kernel
+          python3 - <<'PY'
+          import pathlib, zlib
+          data = pathlib.Path('out/arch/arm64/boot/Image.gz').read_bytes()
+          raw = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(data)
+          checks = [
+              b'6.6.163',
+              b'com.sukisu.nova',
+              b'947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef',
+              b'susfs',
+          ]
+          for c in checks:
+              assert c in raw, f'Missing expected string in Image.gz: {c!r}'
+              print(f'VERIFIED: {c.decode()}')
+          PY
+
+          cp out/arch/arm64/boot/Image.gz /tmp/Image.gz
+          cp out/.config /tmp/a05m-6.6.163-sukisu-nova.config
+
+      - name: Collect artifacts
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          cp -f /tmp/Image.gz artifacts/ 2>/dev/null || true
+          cp -f /tmp/a05m-6.6.163-sukisu-nova.config artifacts/ 2>/dev/null || true
+          cp -f /tmp/kernel-build.log artifacts/ 2>/dev/null || true
+          cp -f /tmp/patch-apply.log artifacts/ 2>/dev/null || true
+          find . -name '*.rej' -exec cp --parents {} artifacts/ \; 2>/dev/null || true
+          sha256sum artifacts/* > artifacts/SHA256SUMS 2>/dev/null || true
+          ls -la artifacts/
+
+      - name: Upload kernel artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a05m-6.6.163-sukisu-nova-susfs-kpm
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 14
