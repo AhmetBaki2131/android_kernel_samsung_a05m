@@ -127,8 +127,23 @@ jobs:
             fi
 
             fsck.erofs "out/new_${part}.img"
+
+            # Add AVB2.0 hashtree footer (alg=0, flags=0) required by veritymode=enforcing
+            python3 /tmp/avbtool.py add_hashtree_footer \
+              --image "out/new_${part}.img" \
+              --partition_name "$part" \
+              --hash_algorithm sha256 \
+              --do_not_generate_fec \
+              --algorithm NONE \
+              --flags 0
+
+            # Verify AVB2.0 footer
+            python3 /tmp/avbtool.py info_image --image "out/new_${part}.img"
             ls -la "out/new_${part}.img"
           }
+
+          curl -fsSL "https://android.googlesource.com/platform/external/avb/+/refs/heads/main/avbtool.py?format=TEXT" | base64 -d > /tmp/avbtool.py
+          test -s /tmp/avbtool.py
 
           cat > work/fc_system_dlkm <<'FC'
           /system_dlkm(/.*)?    u:object_r:system_dlkm_file:s0
