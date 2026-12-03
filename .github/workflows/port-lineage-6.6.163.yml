@@ -79,42 +79,34 @@ jobs:
           git rev-parse HEAD^{tree} > /tmp/a05m-source-tree.txt
           grep -qx 'SUBLEVEL = 163' Makefile
 
-      - name: Port existing changes onto the exact A05m LineageOS 6.6.163 source
+      - name: Port SukiSU Nova 35000 + SUSFS v2.3.0 + KPM onto exact A05m LineageOS 6.6.163 source
         if: ${{ !inputs.abi_only }}
         shell: bash
         env:
           LINEAGE_163: 61a87b69af3657ffca7866903a6e8965440d3423
+          SUKISU_6162: 894503edcde8cc76e751e3913510a19a398d7d68
         run: |
           set -euo pipefail
-          personal_sha="f5ae40bbac49b28af8870f5c526ec387acf46308"
-          git cat-file -e "$personal_sha^{commit}"
-          test "$(git show -s --format=%s "$personal_sha")" = \
-            "feat(ksu,susfs): integrate KernelSU (UAPI 5) and SUSFS v1.5.5 subsystem"
-
-          # Export only the audited personal SukiSU/SUSFS commit. Comparing the
-          # Samsung tree directly with AOSP produced an unsafe 81k-file patch.
-          changed_files="$(git diff-tree --no-commit-id --name-only -r "$personal_sha" | wc -l)"
-          test "$changed_files" -ge 100
-          test "$changed_files" -le 250
-          git format-patch --stdout --binary -1 "$personal_sha" -- . \
-            ':(exclude)drivers/Makefile' ':(exclude)fs/Makefile' > /tmp/a05m-personal.patch
-          test -s /tmp/a05m-personal.patch
+          # Fetch the verified working 6.6.162 SukiSU-Nova 35000 + KPM branch and export drivers/kernelsu.
+          git fetch --no-tags --depth=1 origin "$SUKISU_6162"
+          rm -rf /tmp/sukisu-nova-6162
+          mkdir -p /tmp/sukisu-nova-6162
+          git archive "$SUKISU_6162" drivers/kernelsu | tar -x -C /tmp/sukisu-nova-6162
+          grep -q '947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef' \
+            /tmp/sukisu-nova-6162/drivers/kernelsu/manager/apk_sign.c
 
           git remote add lineage https://github.com/rsuntk/android_kernel_samsung_a05m-6.6.git
           git fetch --no-tags --depth=1 lineage "$LINEAGE_163"
-          git checkout --detach "$LINEAGE_163"
+          git checkout --detach --force "$LINEAGE_163"
+          git clean -fdx
           test "$(git rev-parse HEAD)" = "$LINEAGE_163"
           git config user.name "AhmetBaki2131"
           git config user.email "210170329+AhmetBaki2131@users.noreply.github.com"
-          if ! git am --3way --whitespace=fix /tmp/a05m-personal.patch; then
-            git am --show-current-patch=diff > /tmp/failed-personal.patch || true
-            git am --abort || true
-            exit 1
-          fi
 
-          # Add the matching Android 15 / Linux 6.6 SUSFS kernel hooks.
-          # Pin the revision to the snapshot immediately preceding the personal
-          # v1.5.5 import so interfaces cannot drift between builds.
+          rm -rf drivers/kernelsu
+          cp -a /tmp/sukisu-nova-6162/drivers/kernelsu drivers/kernelsu
+
+          # Add the matching Android 15 / Linux 6.6 SUSFS v2.3.0 kernel hooks.
           git init /tmp/susfs4ksu
           git -C /tmp/susfs4ksu remote add origin \
             https://gitlab.com/simonpunk/susfs4ksu.git
@@ -124,10 +116,6 @@ jobs:
             FETCH_HEAD:kernel_patches/50_add_susfs_in_gki-android15-6.6.patch \
             > /tmp/susfs-android15-6.6.patch
 
-          # Keep the hook patch, implementation and public definitions on
-          # exactly the same pinned revision. Mixing the personal import's
-          # older headers with these Android 15 / 6.6 hooks causes unresolved
-          # symbols or incomplete priority-UID filter types.
           git -C /tmp/susfs4ksu show \
             FETCH_HEAD:kernel_patches/fs/susfs.c > fs/susfs.c
           git -C /tmp/susfs4ksu show \
@@ -137,14 +125,9 @@ jobs:
             FETCH_HEAD:kernel_patches/include/linux/susfs_def.h \
             > include/linux/susfs_def.h
 
+          grep -q 'SUSFS_VERSION "v2.3.0"' include/linux/susfs.h
           grep -q 'bool susfs_is_priority_uid_filtered(uid_t uid)' fs/susfs.c
           grep -q 'struct st_susfs_priority_uid_filter' include/linux/susfs.h
-          grep -q '^#define SUSFS_PRIORITY_UID_FILTER_BITMAP_LEN' \
-            include/linux/susfs_def.h
-          grep -q '^#define SUSFS_PRIORITY_UID_FILTER_MIN_UID' \
-            include/linux/susfs_def.h
-          grep -q '^#define SUSFS_PRIORITY_UID_FILTER_MAX_UID' \
-            include/linux/susfs_def.h
 
           # Hydrate the exact historic merge bases for the two source files
           # whose old blobs are absent in the shallow LineageOS checkout.
@@ -162,53 +145,41 @@ jobs:
 
           if ! git apply --3way --whitespace=fix /tmp/susfs-android15-6.6.patch 2> /tmp/a05m-port-errors.txt; then
             cat /tmp/a05m-port-errors.txt
-            # The audited remaining conflict is a single adjacent addition
-            # in both histories. Preserve both additions exactly. Refuse any
-            # changed base lines, other paths, or unexpected stage objects.
             expected="$(printf '100755 97fc4227773ff4f5255306892934daf329815604 1\tfs/namespace.c\n100755 ba3a1c106ab678eba4b678f8ac23730789bd9294 2\tfs/namespace.c\n100755 51b85060f6df1979cdb8d3bcb0618a3b3fe75eef 3\tfs/namespace.c')"
             test "$(git ls-files -u)" = "$expected"
             python3 /tmp/a05m-merge-additions.py fs/namespace.c
           fi
           test -z "$(git ls-files -u)"
 
-          # Preserve the 6.6.163 Makefiles and add only missing integration
-          # entries after the official hook patch.
+          # Preserve the 6.6.163 Makefiles and add only missing integration entries.
           grep -qxF 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile || \
             printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
           grep -qxF 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' fs/Makefile || \
             printf '\nobj-$(CONFIG_KSU_SUSFS) += susfs.o\n' >> fs/Makefile
+          grep -qxF 'CFLAGS_susfs.o += -Wno-unused-function' fs/Makefile || \
+            printf 'CFLAGS_susfs.o += -Wno-unused-function\n' >> fs/Makefile
           grep -qxF 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
             printf '\nsource "drivers/kernelsu/Kconfig"\n' >> drivers/Kconfig
           grep -qxF 'CONFIG_KSU=y' arch/arm64/configs/gki_defconfig || \
             printf '\nCONFIG_KSU=y\n' >> arch/arm64/configs/gki_defconfig
+          grep -qxF 'CONFIG_KPM=y' arch/arm64/configs/gki_defconfig || \
+            printf 'CONFIG_KPM=y\n' >> arch/arm64/configs/gki_defconfig
           grep -qxF 'CONFIG_KSU_SUSFS=y' arch/arm64/configs/gki_defconfig || \
             printf 'CONFIG_KSU_SUSFS=y\n' >> arch/arm64/configs/gki_defconfig
-          # The personal import retained kernel/include/uapi -> ../../uapi,
-          # but omitted that external UAPI directory. Restore the matching
-          # official SukiSU Nova headers from a pinned, pre-import revision.
-          git init /tmp/sukisu-nova
-          git -C /tmp/sukisu-nova remote add origin \
-            https://github.com/SukiSU-Nova/SukiSU-Nova.git
-          git -C /tmp/sukisu-nova fetch --depth=1 origin \
-            080ba098902c1ea8f09748536f9d920329e2f7ce
-          mkdir -p drivers/uapi
-          git -C /tmp/sukisu-nova archive FETCH_HEAD uapi | \
-            tar -x -C drivers
-          for header in app_profile.h feature.h ksu.h selinux.h sulog.h supercall.h; do
-            test -s "drivers/uapi/$header"
-          done
 
           git add -A
-          git commit --amend --no-edit
+          git commit -m "feat(ksu,susfs,kpm): integrate SukiSU-Nova 35000 + SUSFS v2.3.0 + KPM on 6.6.163"
 
           test "$(sed -n 's/^SUBLEVEL = //p' Makefile)" = "163"
           test -f arch/arm64/configs/gki_defconfig
-          test -f drivers/kernelsu/supercall/supercall.c
-          test -f drivers/kernelsu/hook/arm64/patch_memory.c
+          test -f drivers/kernelsu/Makefile
+          test -f drivers/kernelsu/ksu_main.c
+          test -f drivers/kernelsu/include/uapi/ksu.h
           test -f fs/susfs.c
           test -f include/linux/susfs.h
-          grep -q 'supercall/supercall.o' drivers/kernelsu/Kbuild
+          grep -q '947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef' drivers/kernelsu/manager/apk_sign.c
           grep -q '^CONFIG_KSU=y' arch/arm64/configs/gki_defconfig
+          grep -q '^CONFIG_KPM=y' arch/arm64/configs/gki_defconfig
           grep -q '^CONFIG_KSU_SUSFS=y' arch/arm64/configs/gki_defconfig
 
           # Source and documentation legitimately contain conflict-marker
