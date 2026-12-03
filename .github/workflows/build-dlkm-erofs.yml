@@ -63,7 +63,8 @@ jobs:
           build_dlkm() {
             local part="$1"
             local list_file="$2"
-            local fc_file="$3"
+            local load_file="$3"
+            local fc_file="$4"
             local stage_dir="work/stage_${part}"
             local mod_dst="$stage_dir/lib/modules"
             rm -rf "$stage_dir"
@@ -71,15 +72,17 @@ jobs:
 
             # Copy exact module list
             local count=0
-            : > "$mod_dst/modules.load"
             while IFS= read -r m; do
               [ -z "$m" ] && continue
               test -f "$mods/$m" || { echo "Missing module $m"; exit 1; }
               cp -f "$mods/$m" "$mod_dst/$m"
-              echo "$m" >> "$mod_dst/modules.load"
               count=$((count + 1))
             done < "$list_file"
             echo "$part: copied $count modules"
+
+            # Use the exact original device modules.load order (critical: e.g. mdp_drv_mt6768 before camera_isp_4_t)
+            cp -f "$load_file" "$mod_dst/modules.load"
+            echo "$part: modules.load has $(wc -l < "$mod_dst/modules.load") entries"
 
             # Build per-partition modules.dep (relative paths) and copy alias/softdep
             python3 - "$list_file" "work/depmod/lib/modules/$krel/modules.dep" "$mod_dst/modules.dep" <<'PY'
@@ -154,8 +157,8 @@ jobs:
           /vendor_dlkm/etc(/.*)?    u:object_r:vendor_configs_file:s0
           FC
 
-          build_dlkm system_dlkm scripts/a05m-system_dlkm-modules.txt work/fc_system_dlkm
-          build_dlkm vendor_dlkm scripts/a05m-vendor_dlkm-modules.txt work/fc_vendor_dlkm
+          build_dlkm system_dlkm scripts/a05m-system_dlkm-modules.txt scripts/a05m-system_dlkm-modules.load work/fc_system_dlkm
+          build_dlkm vendor_dlkm scripts/a05m-vendor_dlkm-modules.txt scripts/a05m-vendor_dlkm-modules.load work/fc_vendor_dlkm
 
           (cd out && sha256sum new_system_dlkm.img new_vendor_dlkm.img > SHA256SUMS)
           cat out/SHA256SUMS
