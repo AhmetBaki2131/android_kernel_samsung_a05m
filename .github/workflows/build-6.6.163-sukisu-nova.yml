@@ -104,6 +104,12 @@ jobs:
           grep -qxF 'CFLAGS_susfs.o += -Wno-unused-function' fs/Makefile || \
             printf 'CFLAGS_susfs.o += -Wno-unused-function\n' >> fs/Makefile
 
+          # Commit working tree so scripts/setlocalversion never appends '+' or '-dirty'
+          git config user.name "AhmetBaki2131"
+          git config user.email "210170329+AhmetBaki2131@users.noreply.github.com"
+          git add -A
+          git commit -m "build: a05m 6.6.163 SukiSU Nova 35000 + SUSFS v2.3.0 + KPM"
+
       - name: Build 6.6.163 SukiSU Nova + SUSFS + KPM Image.gz
         shell: bash
         env:
@@ -117,7 +123,6 @@ jobs:
           export KBUILD_BUILD_HOST=GitHub-Actions
 
           ccache -M 8G
-          touch .scmversion
           make O=out gki_defconfig
           scripts/config --file out/.config --enable KSU
           scripts/config --file out/.config --enable KPM
@@ -126,6 +131,7 @@ jobs:
           scripts/config --file out/.config --disable LOCALVERSION_AUTO
           scripts/config --file out/.config --set-str LOCALVERSION "$TARGET_LOCALVERSION"
           make O=out olddefconfig
+          make O=out prepare
 
           grep '^CONFIG_KSU=y' out/.config
           grep '^CONFIG_KPM=y' out/.config
