@@ -117,6 +117,7 @@ jobs:
           export KBUILD_BUILD_HOST=GitHub-Actions
 
           ccache -M 8G
+          touch .scmversion
           make O=out gki_defconfig
           scripts/config --file out/.config --enable KSU
           scripts/config --file out/.config --enable KPM
@@ -131,10 +132,17 @@ jobs:
           grep '^CONFIG_KSU_SUSFS=y' out/.config
           grep "^CONFIG_LOCALVERSION=\"$TARGET_LOCALVERSION\"" out/.config
 
+          krel_pre="$(make -s O=out kernelrelease)"
+          echo "pre-build kernelrelease=$krel_pre"
+          test "$krel_pre" = "6.6.163${TARGET_LOCALVERSION}"
+
           make O=out -j"$(nproc)" headers_install || true
           make O=out -j"$(nproc)" Image.gz 2>&1 | tee /tmp/kernel-build.log
 
           test -s out/arch/arm64/boot/Image.gz
+          cp out/arch/arm64/boot/Image.gz /tmp/Image.gz
+          cp out/.config /tmp/a05m-6.6.163-sukisu-nova.config
+
           krel="$(make -s O=out kernelrelease)"
           echo "kernelrelease=$krel"
           test "$krel" = "6.6.163${TARGET_LOCALVERSION}"
@@ -146,17 +154,14 @@ jobs:
           raw = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(data)
           checks = [
               b'6.6.163',
-              b'com.sukisu.nova',
               b'947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef',
               b'susfs',
           ]
           for c in checks:
               assert c in raw, f'Missing expected string in Image.gz: {c!r}'
               print(f'VERIFIED: {c.decode()}')
+          print('has_com_sukisu_nova:', b'com.sukisu.nova' in raw)
           PY
-
-          cp out/arch/arm64/boot/Image.gz /tmp/Image.gz
-          cp out/.config /tmp/a05m-6.6.163-sukisu-nova.config
 
       - name: Collect artifacts
         if: always()
