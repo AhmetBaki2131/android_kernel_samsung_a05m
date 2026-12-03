@@ -1,0 +1,153 @@
+name: Build A05m 6.6.163 SukiSU Nova DLKM EROFS Images
+
+on:
+  workflow_dispatch:
+    inputs:
+      verified_run_id:
+        description: 'Run ID containing a05m-verified-kernel-and-modules'
+        required: false
+        default: '47097251463'
+        type: string
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/build-dlkm-erofs.yml'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build-erofs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download verified kernel and 448 signed modules
+        uses: actions/download-artifact@v4
+        with:
+          name: a05m-verified-kernel-and-modules
+          run-id: ${{ github.event.inputs.verified_run_id || '47097251463' }}
+          github-token: ${{ github.token }}
+          path: verified
+
+      - name: Install erofs-utils and kmod
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends erofs-utils kmod
+
+      - name: Build system_dlkm.img and vendor_dlkm.img EROFS
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p work/dist out
+          tar -xzf verified/device-build-dist.tar.gz -C work/dist
+          mods="work/dist/modules"
+
+          krel="$(grep -m1 '^Kernel release:' verified/device-module-check.txt | awk '{print $3}')"
+          echo "Kernel release: $krel"
+          test -n "$krel"
+
+          # Generate depmod metadata for all 448 modules under fake /lib/modules/$krel
+          mkdir -p "work/depmod/lib/modules/$krel"
+          cp -a "$mods"/*.ko "work/depmod/lib/modules/$krel/"
+          depmod -b work/depmod "$krel"
+
+          # Patch zram.ko dep if sec_mm.ko appears
+          sed -i 's# [^ ]*/sec_mm\.ko##g' "work/depmod/lib/modules/$krel/modules.dep"
+
+          build_dlkm() {
+            local part="$1"
+            local list_file="$2"
+            local fc_file="$3"
+            local stage_dir="work/stage_${part}"
+            local mod_dst="$stage_dir/lib/modules"
+            rm -rf "$stage_dir"
+            mkdir -p "$mod_dst" "$stage_dir/etc"
+
+            # Copy exact module list
+            local count=0
+            : > "$mod_dst/modules.load"
+            while IFS= read -r m; do
+              [ -z "$m" ] && continue
+              test -f "$mods/$m" || { echo "Missing module $m"; exit 1; }
+              cp -f "$mods/$m" "$mod_dst/$m"
+              echo "$m" >> "$mod_dst/modules.load"
+              count=$((count + 1))
+            done < "$list_file"
+            echo "$part: copied $count modules"
+
+            # Build per-partition modules.dep (relative paths) and copy alias/softdep
+            python3 - "$list_file" "work/depmod/lib/modules/$krel/modules.dep" "$mod_dst/modules.dep" <<'PY'
+          import pathlib, sys
+          allowed = {l.strip() for l in pathlib.Path(sys.argv[1]).read_text().splitlines() if l.strip()}
+          out_lines = []
+          for line in pathlib.Path(sys.argv[2]).read_text().splitlines():
+              if ':' not in line:
+                  continue
+              lhs, rhs = line.split(':', 1)
+              name = pathlib.Path(lhs.strip()).name
+              if name not in allowed:
+                  continue
+              deps = [pathlib.Path(d).name for d in rhs.split() if pathlib.Path(d).name in allowed]
+              out_lines.append(f'{name}: ' + ' '.join(deps) if deps else f'{name}:')
+          pathlib.Path(sys.argv[3]).write_text('\n'.join(out_lines) + '\n')
+          PY
+            cp -f "work/depmod/lib/modules/$krel/modules.alias" "$mod_dst/modules.alias"
+            cp -f "work/depmod/lib/modules/$krel/modules.softdep" "$mod_dst/modules.softdep"
+
+            # Minimal build.prop for Android init
+            printf 'ro.%s.build.date.utc=1764700000\nro.%s.build.fingerprint=samsung/a05mxx/a05m:15/AP3A.240905.015.A2/A055FXXU9DYF5:user/release-keys\n' \
+              "$part" "$part" > "$stage_dir/etc/build.prop"
+
+            # Normalize permissions
+            find "$stage_dir" -type d -exec chmod 0755 {} +
+            find "$stage_dir" -type f -exec chmod 0644 {} +
+
+            # Build EROFS image (4K aligned)
+            mkfs.erofs \
+              -zlz4hc,12 \
+              -C262144 \
+              -Eztailpacking \
+              -T1764700000 \
+              --mount-point="/$part" \
+              --file-contexts="$fc_file" \
+              "out/new_${part}.img" \
+              "$stage_dir"
+
+            # Ensure 4096-byte block alignment
+            sz=$(stat -c %s "out/new_${part}.img")
+            rem=$((sz % 4096))
+            if [ "$rem" -ne 0 ]; then
+              truncate -s $((sz + 4096 - rem)) "out/new_${part}.img"
+            fi
+
+            fsck.erofs "out/new_${part}.img"
+            ls -la "out/new_${part}.img"
+          }
+
+          cat > work/fc_system_dlkm <<'FC'
+          /system_dlkm(/.*)?    u:object_r:system_dlkm_file:s0
+          FC
+
+          cat > work/fc_vendor_dlkm <<'FC'
+          /vendor_dlkm(/.*)?        u:object_r:vendor_file:s0
+          /vendor_dlkm/etc(/.*)?    u:object_r:vendor_configs_file:s0
+          FC
+
+          build_dlkm system_dlkm scripts/a05m-system_dlkm-modules.txt work/fc_system_dlkm
+          build_dlkm vendor_dlkm scripts/a05m-vendor_dlkm-modules.txt work/fc_vendor_dlkm
+
+          (cd out && sha256sum new_system_dlkm.img new_vendor_dlkm.img > SHA256SUMS)
+          cat out/SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: a05m-6.6.163-sukisu-nova-dlkm-erofs
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
