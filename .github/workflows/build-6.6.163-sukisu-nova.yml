@@ -131,25 +131,25 @@ jobs:
           scripts/config --file out/.config --disable LOCALVERSION_AUTO
           scripts/config --file out/.config --set-str LOCALVERSION "$TARGET_LOCALVERSION"
           make O=out olddefconfig
-          make O=out prepare
+          make O=out LOCALVERSION="" prepare
 
           grep '^CONFIG_KSU=y' out/.config
           grep '^CONFIG_KPM=y' out/.config
           grep '^CONFIG_KSU_SUSFS=y' out/.config
           grep "^CONFIG_LOCALVERSION=\"$TARGET_LOCALVERSION\"" out/.config
 
-          krel_pre="$(make -s O=out kernelrelease)"
+          krel_pre="$(make -s O=out LOCALVERSION="" kernelrelease)"
           echo "pre-build kernelrelease=$krel_pre"
           test "$krel_pre" = "6.6.163${TARGET_LOCALVERSION}"
 
-          make O=out -j"$(nproc)" headers_install || true
-          make O=out -j"$(nproc)" Image.gz 2>&1 | tee /tmp/kernel-build.log
+          make O=out LOCALVERSION="" -j"$(nproc)" headers_install || true
+          make O=out LOCALVERSION="" -j"$(nproc)" Image.gz 2>&1 | tee /tmp/kernel-build.log
 
           test -s out/arch/arm64/boot/Image.gz
           cp out/arch/arm64/boot/Image.gz /tmp/Image.gz
           cp out/.config /tmp/a05m-6.6.163-sukisu-nova.config
 
-          krel="$(make -s O=out kernelrelease)"
+          krel="$(make -s O=out LOCALVERSION="" kernelrelease)"
           echo "kernelrelease=$krel"
           test "$krel" = "6.6.163${TARGET_LOCALVERSION}"
 
