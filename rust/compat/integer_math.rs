@@ -56,6 +56,31 @@ pub fn lcm(a: u64, b: u64) -> u64 {
     }
 }
 
+
+/// Port of Linux lib/math/int_sqrt.c::int_sqrt for AArch64 unsigned long.
+pub fn int_sqrt(mut x: u64) -> u64 {
+    if x <= 1 {
+        return x;
+    }
+
+    let highest_bit = 63 - x.leading_zeros();
+    let mut m = 1_u64 << (highest_bit & !1);
+    let mut y = 0_u64;
+
+    while m != 0 {
+        let b = y + m;
+        y >>= 1;
+
+        if x >= b {
+            x -= b;
+            y += m;
+        }
+        m >>= 2;
+    }
+
+    y
+}
+
 /// Port of Linux lib/math/lcm.c::lcm_not_zero.
 pub fn lcm_not_zero(a: u64, b: u64) -> u64 {
     let value = lcm(a, b);
@@ -70,7 +95,7 @@ pub fn lcm_not_zero(a: u64, b: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{gcd, int_pow, lcm, lcm_not_zero};
+    use super::{gcd, int_pow, int_sqrt, lcm, lcm_not_zero};
 
     #[test]
     fn integer_power_cases() {
@@ -86,6 +111,16 @@ mod tests {
         assert_eq!(gcd(15, 0), 15);
         assert_eq!(gcd(0, 0), 0);
         assert_eq!(gcd(1_u64 << 40, 3_u64 << 40), 1_u64 << 40);
+    }
+
+    #[test]
+    fn integer_square_root_cases() {
+        assert_eq!(int_sqrt(0), 0);
+        assert_eq!(int_sqrt(1), 1);
+        assert_eq!(int_sqrt(2), 1);
+        assert_eq!(int_sqrt(15), 3);
+        assert_eq!(int_sqrt(16), 4);
+        assert_eq!(int_sqrt(u64::MAX), u32::MAX as u64);
     }
 
     #[test]
