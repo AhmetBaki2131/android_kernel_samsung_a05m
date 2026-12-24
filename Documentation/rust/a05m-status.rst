@@ -66,25 +66,24 @@ listed above.
 Porting policy and audit result
 -------------------------------
 
-Three standalone algorithm ports have now been added:
+Two standalone Rust source files now contain four small math-helper ports:
 
 * `rust/compat/rational.rs` translates
   `rational_best_approximation()` from `lib/math/rational.c`.
-* `rust/compat/gcd.rs` translates the binary GCD algorithm from
-  `lib/math/gcd.c`.
-* `rust/compat/int_pow.rs` translates the integer exponentiation helper
-  from `lib/math/int_pow.c`.
+* `rust/compat/integer_math.rs` contains ports of
+  `int_pow()` from `lib/math/int_pow.c`, the binary `gcd()` algorithm
+  from `lib/math/gcd.c`, and `lcm()` / `lcm_not_zero()` from
+  `lib/math/lcm.c`.
 
-The ports use u64 for AArch64 unsigned-long compatibility where applicable,
-and explicit wrapping arithmetic where C unsigned overflow semantics matter.
-Each file includes basic unit tests.
+The AArch64 `unsigned long` helpers use u64, and explicit wrapping
+multiplication preserves C unsigned overflow behavior where required.
+Basic unit tests are included in the Rust source files.
 
 These are source-level helper ports only. They are not wired into the kernel
 build, do not replace their C originals, and have not been compiled with the
 kernel Rust toolchain or tested on A05 hardware. No hardware driver has been
-converted yet; the audit did not find a suitable A05 production driver that
-can currently be ported against an existing Rust abstraction in this 6.6 tree.
-
+converted yet. The translations were written as Rust ports; C2Rust has not
+been run on this repository.
 
 Keep the existing C implementation for hardware-critical paths unless a Rust
 abstraction exists for the exact subsystem and the replacement can be tested
