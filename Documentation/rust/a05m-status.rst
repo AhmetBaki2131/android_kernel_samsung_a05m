@@ -3,39 +3,45 @@
 A05M Rust Enablement Status
 ===========================
 
-This document records the initial Rust porting assessment for the Samsung
-Galaxy A05 (a05m) kernel tree based on Linux 6.6.162.
+This document records the Rust porting assessment for the Samsung Galaxy A05
+(a05m) kernel tree based on Linux 6.6.162.
 
-Current tree
-------------
+Current Rust support in this tree
+---------------------------------
 
-The kernel source already contains the upstream Linux Rust infrastructure:
+The source tree contains the upstream Linux Rust build infrastructure,
+Rust core abstractions, and Rust documentation. The only Rust driver found
+in the complete repository tree is:
 
-* Rust Kconfig detection through RUST_IS_AVAILABLE.
-* The kernel Rust build system and Rust core abstractions.
-* Rust documentation under Documentation/rust/.
-* A Rust PHY reference driver at drivers/net/phy/ax88796b_rust.rs.
+* drivers/net/phy/ax88796b_rust.rs
 
-The AX88796B Rust PHY driver is a reference implementation for a PHY device.
-It is not an A05 platform driver and must not be enabled merely to claim that
-the A05 uses Rust.
+That file is an Asix AX88796B/AX88772 Ethernet PHY driver. It is not a
+MediaTek MT6768 or Samsung Galaxy A05 component. The corresponding
+CONFIG_AX88796B_RUST_PHY option depends on the unrelated Asix PHY and must
+not be enabled to represent A05 Rust support.
+
+The Rust kernel crate in this tree exports a limited set of APIs. In
+particular, there is no rust/kernel/platform.rs or
+rust/kernel/miscdevice.rs abstraction in this 6.6 source snapshot. Therefore
+the normal platform-driver interface used by many A05/MediaTek devices
+cannot simply be rewritten in Rust using an existing safe Rust wrapper.
 
 A05 configuration constraints
 -----------------------------
 
-The current a05m-stock_defconfig enables configuration options that conflict
-with the Linux 6.6 RUST Kconfig dependencies:
+The current a05m-stock_defconfig enables options that conflict with the
+Linux 6.6 RUST Kconfig dependencies:
 
 * CONFIG_MODVERSIONS=y, while CONFIG_RUST depends on !MODVERSIONS.
 * CONFIG_SHADOW_CALL_STACK=y, while CONFIG_RUST depends on
   !SHADOW_CALL_STACK.
 * CONFIG_DEBUG_INFO_BTF=y. Rust support requires compatible pahole language
-  exclusion support when BTF is enabled.
+  exclusion support when BTF is enabled and LTO is disabled.
 
-These options are part of the device/GKI build configuration. Do not disable
-them just to force Rust on. In particular, do not change module versioning,
-shadow call stack, BTF, LTO, or compiler hardening without a separate ABI,
-security, and boot-validation review.
+The defconfig also uses CONFIG_LTO_NONE=y and CONFIG_RANDSTRUCT_NONE=y.
+Do not disable module versioning, shadow call stack, BTF, LTO, or compiler
+hardening merely to force Rust on. Any such change needs a separate ABI,
+security, GKI, and boot-validation review.
 
 Build-tool requirements
 -----------------------
@@ -57,25 +63,27 @@ Then inspect the Kconfig result with the actual A05 defconfig. A successful
 toolchain check alone does not override the Kconfig dependency conflicts
 listed above.
 
-Porting policy
---------------
+Porting policy and audit result
+-------------------------------
 
-Keep the existing C implementation for hardware-critical paths unless a
-Rust abstraction exists for the exact subsystem and the replacement can be
-tested on the A05.
+No A05 hardware driver has been converted to Rust in this change. The audit
+did not find a suitable A05 production driver that can currently be ported
+against an existing Rust abstraction in this 6.6 tree.
 
-Good candidates are self-contained new components with narrow interfaces and
-well-defined ownership. Do not rewrite CPU frequency, scheduler, memory
-management, MediaTek clock/reset, Mali GPU, storage, display, modem, or
-Samsung-specific drivers as a first Rust port. Linux 6.6 Rust abstractions
-do not provide a drop-in replacement for those platform interfaces.
+Keep the existing C implementation for hardware-critical paths unless a Rust
+abstraction exists for the exact subsystem and the replacement can be tested
+on the A05. Do not rewrite CPU frequency, scheduler, memory management,
+MediaTek clock/reset, Mali GPU, storage, display, modem, or Samsung-specific
+drivers as a first Rust port. These subsystems rely on interfaces that are
+not exposed through a suitable Rust wrapper in this source snapshot.
 
-The first actual A05 Rust driver should be selected only after confirming:
+A future A05 Rust driver should be selected only after confirming:
 
 1. The hardware block and its device-tree binding on the A05.
-2. The relevant Rust kernel abstraction exists in this 6.6 tree.
+2. The relevant Rust kernel abstraction exists in this exact kernel tree.
 3. The C driver's behavior and error paths are understood.
 4. The module can be built, loaded, and tested without changing the stock
    hardware ABI or weakening security configuration.
 
-No production driver is switched from C to Rust by this initial assessment.
+Until those conditions are met, adding a no-op Rust module or enabling an
+unrelated reference driver would not constitute a real port.
