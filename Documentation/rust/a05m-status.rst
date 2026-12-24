@@ -66,9 +66,21 @@ listed above.
 Porting policy and audit result
 -------------------------------
 
-No A05 hardware driver has been converted to Rust in this change. The audit
-did not find a suitable A05 production driver that can currently be ported
-against an existing Rust abstraction in this 6.6 tree.
+A first standalone algorithm port has been added:
+
+* rust/compat/rational.rs is a Rust translation of the
+  rational_best_approximation() algorithm from lib/math/rational.c.
+* The port uses u64 to match AArch64 unsigned long and explicit wrapping
+  arithmetic to preserve C unsigned arithmetic behavior.
+* Basic unit tests are included for a bounded approximation, an exact
+  fraction, and a zero denominator.
+
+This is a source-level helper port only. It is not wired into the kernel
+build, does not replace lib/math/rational.c, and has not been compiled with
+the kernel Rust toolchain or tested on A05 hardware. No hardware driver has
+been converted yet; the audit did not find a suitable A05 production driver
+that can currently be ported against an existing Rust abstraction in this
+6.6 tree.
 
 Keep the existing C implementation for hardware-critical paths unless a Rust
 abstraction exists for the exact subsystem and the replacement can be tested
