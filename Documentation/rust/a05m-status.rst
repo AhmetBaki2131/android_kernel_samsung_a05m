@@ -66,14 +66,14 @@ listed above.
 Porting policy and audit result
 -------------------------------
 
-Two standalone Rust source files now contain four small math-helper ports:
+Two standalone Rust source files now contain six small math-helper ports:
 
 * `rust/compat/rational.rs` translates
   `rational_best_approximation()` from `lib/math/rational.c`.
 * `rust/compat/integer_math.rs` contains ports of
   `int_pow()` from `lib/math/int_pow.c`, the binary `gcd()` algorithm
   from `lib/math/gcd.c`, and `lcm()` / `lcm_not_zero()` from
-  `lib/math/lcm.c`.
+  `lib/math/lcm.c`, plus `int_sqrt()` from `lib/math/int_sqrt.c`.
 
 The AArch64 `unsigned long` helpers use u64, and explicit wrapping
 multiplication preserves C unsigned overflow behavior where required.
