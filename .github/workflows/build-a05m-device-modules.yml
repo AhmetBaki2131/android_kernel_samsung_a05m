@@ -145,6 +145,20 @@ jobs:
           # Restore the required modules and explicitly declare the core-control build output.
           # Retain the existing kernel security and compatibility requirements.
           python3 "$GITHUB_WORKSPACE/scripts/a05m-restore-device-modules.py" kernel/kernel_device_modules-6.6
+          # Patch GenieZone _map_user_pages() to handle kernel 6.6 dmabuf VM_IO|VM_PFNMAP RAM pages safely
+          python3 - <<'PYEOF'
+from pathlib import Path
+p = Path("kernel/kernel_device_modules-6.6/drivers/misc/mediatek/geniezone/mtee-kree/tz_mmap.c")
+txt = p.read_text()
+old = "\t\tpr_debug(\"%s (vma->vm_flags & (VM_IO | VM_PFNMAP) is true\\n\", __func__);"
+new = old + "\n\t\tpinRange->isPage = 1;\n\t\tfor (j = 0; j < nr_pages; j++) {\n\t\t\tunsigned long pfn = 0;\n\t\t\tif (follow_pfn(vma, uaddr + ((unsigned long)j << PAGE_SHIFT), &pfn))\n\t\t\t\tbreak;\n\t\t\tif (!pfn_valid(pfn))\n\t\t\t\tbreak;\n\t\t\tpages[j] = pfn_to_page(pfn);\n\t\t\tget_page(pages[j]);\n\t\t}\n\t\tres = j;"
+assert old in txt, "tz_mmap.c else block not found!"
+if "follow_pfn(vma," not in txt:
+    p.write_text(txt.replace(old, new, 1))
+    print("Patched tz_mmap.c successfully")
+else:
+    print("tz_mmap.c already patched")
+PYEOF
           export EXT_DEFCONFIG=a05m-ci-protections.config
           bash build_kernel.sh 2>&1 | tee "$RUNNER_TEMP/a05m-device-build.log"
           test -d out/target/product/a05m/obj/KLEAF_OBJ/dist
