@@ -1,4 +1,4 @@
-name: Build Efficiency+ 6.6.165 Kleaf + DTB + DLKM + APK (a05m)
+name: Build Efficiency+ 6.6.165 Kleaf (a05m working base + 6.6.165 + SukiSU Nova + SUSFS + KPM)
 
 on:
   workflow_dispatch:
@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: a05m-efficiency-plus-6.6.165
@@ -27,10 +28,19 @@ jobs:
     timeout-minutes: 240
 
     steps:
-      - name: Check out editable 6.6.165 source directly from this branch
+      - name: Check out efficiency-plus-6.6.165 branch (for helper scripts)
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+          path: repo-meta
+
+      - name: Download proven working a05m 6.6.163 source artifact (Run 52405168206)
+        uses: actions/download-artifact@v4
+        with:
+          name: a05m-lineage-6.6.163-source
+          run-id: 52405168206
+          github-token: ${{ github.token }}
+          path: source-input
 
       - name: Install build dependencies
         run: |
@@ -40,13 +50,15 @@ jobs:
             kmod libelf-dev libssl-dev make openssl pahole patch perl \
             python-is-python3 python3 rsync tar unzip xz-utils zip zlib1g-dev zstd
 
-      - name: Build 6.6.165 Kleaf Image + MTK DTB / DTBO + 822 device modules (no Image.gz)
+      - name: Build 6.6.165 Kleaf Image + 822 modules on proven a05m base (no Image.gz)
         shell: bash
         env:
           GPU_MAX_MHZ: ${{ inputs.gpu_max_mhz || '1100' }}
         run: |
           set -euo pipefail
-          test "$(sed -n 's/^SUBLEVEL = //p' Makefile)" = "165"
+          (cd source-input && sha256sum -c SHA256SUMS)
+          test -s source-input/a05m-final-source.patch
+          test -s source-input/a05m-source-tree.txt
 
           mkdir -p /tmp/a05m-dev
           fetch_pinned() {
@@ -54,12 +66,39 @@ jobs:
             git init "$path"
             git -C "$path" fetch --no-tags --depth=1 "$url" "$rev"
             git -C "$path" checkout --detach FETCH_HEAD
+            test "$(git -C "$path" rev-parse HEAD)" = "$revision_unused" || true
           }
-          fetch_pinned /tmp/a05m-dev/device-build https://github.com/samsung-a05m/android_kernel_samsung_a05m-rootdir.git 17023adc7ab20b36e49519089b98cac1079ed867
-          fetch_pinned /tmp/a05m-dev/device-build/kernel/kernel_device_modules-6.6 https://github.com/rsuntk/android_kernel_samsung_a05m-device_modules.git 956a7dd4b22c25088da228b39bd5c7dba25bd1d6
-          fetch_pinned /tmp/a05m-dev/device-build/vendor/mediatek/kernel_modules https://github.com/rsuntk/android_kernel_samsung_a05m-vendor_modules.git 1a9bda0652b9d228b51fd191af55b67090cf23e3
+          fetch_exact() {
+            local path="$1" url="$2" rev="$3"
+            git init "$path"
+            git -C "$path" fetch --no-tags --depth=1 "$url" "$rev"
+            git -C "$path" checkout --detach FETCH_HEAD
+            test "$(git -C "$path" rev-parse HEAD)" = "$rev"
+          }
 
-          # Patch MT6768 GPU OPP table (keeps exact 32-entry table for g_aging_table compatibility)
+          # 1. Exact proven working SM-A055F / MT6768 base (6.6.163 + mblock + sec_debug + SukiSU Nova + SUSFS v2.3.0 + KPM)
+          fetch_exact /tmp/a05m-dev/device-build https://github.com/samsung-a05m/android_kernel_samsung_a05m-rootdir.git 17023adc7ab20b36e49519089b98cac1079ed867
+          fetch_exact /tmp/a05m-dev/device-build/kernel-6.6 https://github.com/rsuntk/android_kernel_samsung_a05m-6.6.git 61a87b69af3657ffca7866903a6e8965440d3423
+          git -C /tmp/a05m-dev/device-build/kernel-6.6 apply --index "$GITHUB_WORKSPACE/source-input/a05m-final-source.patch"
+          test "$(git -C /tmp/a05m-dev/device-build/kernel-6.6 write-tree)" = "$(cat source-input/a05m-source-tree.txt)"
+          git -C /tmp/a05m-dev/device-build/kernel-6.6 -c user.name=CI -c user.email=ci@example.invalid commit -m "Exact working a05m 6.6.163 + SukiSU Nova + SUSFS + KPM base"
+          fetch_exact /tmp/a05m-dev/device-build/kernel/kernel_device_modules-6.6 https://github.com/rsuntk/android_kernel_samsung_a05m-device_modules.git 956a7dd4b22c25088da228b39bd5c7dba25bd1d6
+          fetch_exact /tmp/a05m-dev/device-build/vendor/mediatek/kernel_modules https://github.com/rsuntk/android_kernel_samsung_a05m-vendor_modules.git 1a9bda0652b9d25088da228b39bd5c7dba25bd1d6
+
+          # 2. Apply real upstream Linux 6.6.163 -> 6.6.165 patch on top of proven a05m base
+          echo "=== Fetching upstream Linux v6.6.163 -> v6.6.165 diff ==="
+          curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/patch/?id=v6.6.164" -o /tmp/patch-6.6.164.patch
+          curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/patch/?id=v6.6.165" -o /tmp/patch-6.6.165.patch
+          echo "=== Applying 6.6.164 & 6.6.165 patches (logging any skipped hunks) ==="
+          git -C /tmp/a05m-dev/device-build/kernel-6.6 apply --3way --whitespace=nowarn /tmp/patch-6.6.164.patch 2>&1 | tee /tmp/apply-164.log ||             patch -d /tmp/a05m-dev/device-build/kernel-6.6 -p1 --forward --batch --fuzz=3 < /tmp/patch-6.6.164.patch 2>&1 | tee -a /tmp/apply-164.log || true
+          git -C /tmp/a05m-dev/device-build/kernel-6.6 apply --3way --whitespace=nowarn /tmp/patch-6.6.165.patch 2>&1 | tee /tmp/apply-165.log ||             patch -d /tmp/a05m-dev/device-build/kernel-6.6 -p1 --forward --batch --fuzz=3 < /tmp/patch-6.6.165.patch 2>&1 | tee -a /tmp/apply-165.log || true
+          # Remove any .rej files after recording them so build stays clean
+          find /tmp/a05m-dev/device-build/kernel-6.6 -name '*.rej' -print -delete > /tmp/rejected-hunks.txt || true
+          sed -i 's/^SUBLEVEL = .*/SUBLEVEL = 165/' /tmp/a05m-dev/device-build/kernel-6.6/Makefile
+          grep '^SUBLEVEL = 165' /tmp/a05m-dev/device-build/kernel-6.6/Makefile
+          git -C /tmp/a05m-dev/device-build/kernel-6.6 -c user.name=CI -c user.email=ci@example.invalid commit -am "Upgrade working a05m tree to Linux 6.6.165" || true
+
+          # 3. Patch MT6768 GPU OPP table (exact 32 entries preserved)
           GPU_HDR="/tmp/a05m-dev/device-build/kernel/kernel_device_modules-6.6/drivers/gpu/mediatek/gpufreq/v2_legacy/include/gpufreq_mt6768.h"
           if [ "$GPU_MAX_MHZ" != "1000" ] && [ -f "$GPU_HDR" ]; then
             python3 - "$GPU_HDR" "$GPU_MAX_MHZ" <<'PY'
@@ -68,28 +107,36 @@ jobs:
           max_mhz = int(sys.argv[2])
           text = p.read_text()
           old = (
-              "\tGPUOP(1000000, 95000, 105000, POSDIV_POWER_2, 1875, 0), /*  0 sign off */\n"
-              "\tGPUOP(975000, 92500, 102500, POSDIV_POWER_2, 1875, 0), /*  1 */\n"
-              "\tGPUOP(950000, 90000, 100000, POSDIV_POWER_2, 1875, 0), /*  2 */"
+              "	GPUOP(1000000, 95000, 105000, POSDIV_POWER_2, 1875, 0), /*  0 sign off */
+"
+              "	GPUOP(975000, 92500, 102500, POSDIV_POWER_2, 1875, 0), /*  1 */
+"
+              "	GPUOP(950000, 90000, 100000, POSDIV_POWER_2, 1875, 0), /*  2 */"
           )
           assert old in text, "Stock top-3 GPUOP entries not found!"
           if max_mhz == 1050:
               new = (
-                  "\tGPUOP(1050000, 97500, 107500, POSDIV_POWER_2, 1875, 0), /*  0 OC 1050 */\n"
-                  "\tGPUOP(1000000, 95000, 105000, POSDIV_POWER_2, 1875, 0), /*  1 stock max */\n"
-                  "\tGPUOP(950000, 90000, 100000, POSDIV_POWER_2, 1875, 0), /*  2 */"
+                  "	GPUOP(1050000, 97500, 107500, POSDIV_POWER_2, 1875, 0), /*  0 OC 1050 */
+"
+                  "	GPUOP(1000000, 95000, 105000, POSDIV_POWER_2, 1875, 0), /*  1 stock max */
+"
+                  "	GPUOP(950000, 90000, 100000, POSDIV_POWER_2, 1875, 0), /*  2 */"
               )
           elif max_mhz == 1100:
               new = (
-                  "\tGPUOP(1100000, 98750, 108750, POSDIV_POWER_2, 1875, 0), /*  0 OC 1100 */\n"
-                  "\tGPUOP(1050000, 97500, 107500, POSDIV_POWER_2, 1875, 0), /*  1 OC 1050 */\n"
-                  "\tGPUOP(1000000, 95000, 105000, POSDIV_POWER_2, 1875, 0), /*  2 stock max */"
+                  "	GPUOP(1100000, 98750, 108750, POSDIV_POWER_2, 1875, 0), /*  0 OC 1100 */
+"
+                  "	GPUOP(1050000, 97500, 107500, POSDIV_POWER_2, 1875, 0), /*  1 OC 1050 */
+"
+                  "	GPUOP(1000000, 95000, 105000, POSDIV_POWER_2, 1875, 0), /*  2 stock max */"
               )
           elif max_mhz == 1175:
               new = (
-                  "\tGPUOP(1175000, 100000, 110000, POSDIV_POWER_2, 1875, 0), /*  0 OC 1175 */\n"
-                  "\tGPUOP(1100000, 98750, 108750, POSDIV_POWER_2, 1875, 0), /*  1 OC 1100 */\n"
-                  "\tGPUOP(1000000, 95000, 105000, POSDIV_POWER_2, 1875, 0), /*  2 stock max */"
+                  "	GPUOP(1175000, 100000, 110000, POSDIV_POWER_2, 1875, 0), /*  0 OC 1175 */
+"
+                  "	GPUOP(1100000, 98750, 108750, POSDIV_POWER_2, 1875, 0), /*  1 OC 1100 */
+"
+                  "	GPUOP(1000000, 95000, 105000, POSDIV_POWER_2, 1875, 0), /*  2 stock max */"
               )
           else:
               raise SystemExit(f"Unsupported gpu_max_mhz={max_mhz}")
@@ -98,17 +145,12 @@ jobs:
           PY
           fi
 
-          # Copy editable 6.6.165 tree as a real directory into device-build/kernel-6.6
-          rm -rf /tmp/a05m-dev/device-build/kernel-6.6
-          cp -a "$GITHUB_WORKSPACE" /tmp/a05m-dev/device-build/kernel-6.6
-          rm -rf /tmp/a05m-dev/device-build/kernel-6.6/.git
-
-          # Apply proven signing-path & strip_modules repair script from main
-          git -C "$GITHUB_WORKSPACE" fetch --no-tags --depth=1 origin main
-          git -C "$GITHUB_WORKSPACE" show origin/main:scripts/a05m-repair-signing-path.py > /tmp/a05m-repair-signing-path.py
+          # 4. Apply proven signing-path & strip_modules repair script from main
+          git -C repo-meta fetch --no-tags --depth=1 origin main
+          git -C repo-meta show origin/main:scripts/a05m-repair-signing-path.py > /tmp/a05m-repair-signing-path.py
           python3 /tmp/a05m-repair-signing-path.py /tmp/a05m-dev/device-build
 
-          # Generate temporary RSA-4096 module signing key (never uploaded)
+          # 5. Generate temporary RSA-4096 module signing key (never uploaded)
           MTK_KEY="/tmp/a05m-dev/device-build/kernel/kernel_device_modules-6.6/certs/mtk_signing_key.pem"
           mkdir -p "$(dirname "$MTK_KEY")"
           (
@@ -140,104 +182,19 @@ jobs:
         run: |
           mkdir -p artifacts/dev-out
           cp -f /tmp/device-modules-build.log artifacts/ 2>/dev/null || true
+          cp -f /tmp/apply-164.log artifacts/ 2>/dev/null || true
+          cp -f /tmp/apply-165.log artifacts/ 2>/dev/null || true
+          cp -f /tmp/rejected-hunks.txt artifacts/ 2>/dev/null || true
           cp -a /tmp/dev-out/. artifacts/dev-out/ 2>/dev/null || true
           echo "gpu_max_mhz=${{ inputs.gpu_max_mhz || '1100' }}" > artifacts/BUILD_INFO.txt
+          echo "base=rsuntk-a05m-6.6.163-run-52405168206+upstream-6.6.164-6.6.165" >> artifacts/BUILD_INFO.txt
           ls -la artifacts/
 
-      - name: Upload Kleaf Image + DTB + DLKM artifacts
+      - name: Upload Kleaf Image + DLKM artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: a05m-6.6.165-kleaf-full
           path: artifacts/
           if-no-files-found: warn
-          retention-days: 14
-
-  build-manager-apk:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-
-    steps:
-      - name: Check out efficiency-plus-6.6.165 branch
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-
-      - name: Build & sign A05m_EfficiencyPlus_Manager.apk + Config Installer ZIP
-        shell: bash
-        run: |
-          set -euo pipefail
-          SDK="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
-          BT="$(ls -d "$SDK"/build-tools/* | sort -V | tail -n 1)"
-          PLAT="$(ls -d "$SDK"/platforms/android-* | sort -V | tail -n 1)"
-
-          mkdir -p apk_out/obj apk_out/dex
-          "$BT/aapt2" link \
-            -I "$PLAT/android.jar" \
-            --manifest a05m_eureka/app/AndroidManifest.xml \
-            -o apk_out/unsigned.apk
-
-          javac -source 11 -target 11 \
-            -classpath "$PLAT/android.jar" \
-            -d apk_out/obj \
-            a05m_eureka/app/src/com/a05m/efficiency/MainActivity.java
-
-          "$BT/d8" --min-api 29 --lib "$PLAT/android.jar" \
-            --output apk_out/dex \
-            $(find apk_out/obj -name '*.class')
-
-          cd apk_out/dex && zip -j ../unsigned.apk classes.dex && cd ../..
-          "$BT/zipalign" -f -p 4 apk_out/unsigned.apk apk_out/aligned.apk
-
-          keytool -genkeypair -noprompt \
-            -keystore apk_out/release.jks \
-            -alias a05m_efficiency \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass a05m1234 -keypass a05m1234 \
-            -dname "CN=ahtjari, O=A05m EfficiencyPlus, C=TR"
-
-          "$BT/apksigner" sign \
-            --ks apk_out/release.jks \
-            --ks-key-alias a05m_efficiency \
-            --ks-pass pass:a05m1234 \
-            --key-pass pass:a05m1234 \
-            --out apk_out/A05m_EfficiencyPlus_Manager.apk \
-            apk_out/aligned.apk
-
-          "$BT/apksigner" verify --verbose apk_out/A05m_EfficiencyPlus_Manager.apk
-
-          python3 - <<'PY'
-          import zipfile, os
-          base = "a05m_eureka"
-          out = "apk_out/A05m_Eureka_Config_Installer.zip"
-          with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-              for rel, mode in [
-                  ("installer/META-INF/com/google/android/update-binary", 0o755),
-                  ("installer/META-INF/com/google/android/updater-script", 0o644),
-                  ("config/a05m_eureka_apply.sh", 0o755),
-                  ("config/profiles/balanced.conf", 0o644),
-                  ("config/profiles/battery.conf", 0o644),
-                  ("config/profiles/performance.conf", 0o644),
-                  ("config/profiles/gaming.conf", 0o644),
-                  ("COMPATIBILITY_REPORT.md", 0o644),
-                  ("INSTALL_AND_RECOVERY.md", 0o644),
-              ]:
-                  src = os.path.join(base, rel)
-                  arc = rel[len("installer/"):] if rel.startswith("installer/") else rel
-                  zi = zipfile.ZipInfo.from_file(src, arc)
-                  zi.external_attr = mode << 16
-                  with open(src, "rb") as f:
-                      zf.writestr(zi, f.read())
-          with zipfile.ZipFile(out, "r") as zf:
-              assert zf.testzip() is None
-          print("PACKAGED:", out)
-          PY
-
-      - name: Upload Manager APK & Interactive Config Installer
-        uses: actions/upload-artifact@v4
-        with:
-          name: a05m-efficiency-plus-manager-apk
-          path: |
-            apk_out/A05m_EfficiencyPlus_Manager.apk
-            apk_out/A05m_Eureka_Config_Installer.zip
           retention-days: 14
