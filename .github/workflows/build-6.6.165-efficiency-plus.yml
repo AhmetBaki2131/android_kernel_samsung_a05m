@@ -61,13 +61,6 @@ jobs:
           test -s source-input/a05m-source-tree.txt
 
           mkdir -p /tmp/a05m-dev
-          fetch_pinned() {
-            local path="$1" url="$2" rev="$3"
-            git init "$path"
-            git -C "$path" fetch --no-tags --depth=1 "$url" "$rev"
-            git -C "$path" checkout --detach FETCH_HEAD
-            test "$(git -C "$path" rev-parse HEAD)" = "$revision_unused" || true
-          }
           fetch_exact() {
             local path="$1" url="$2" rev="$3"
             git init "$path"
@@ -85,14 +78,15 @@ jobs:
           fetch_exact /tmp/a05m-dev/device-build/kernel/kernel_device_modules-6.6 https://github.com/rsuntk/android_kernel_samsung_a05m-device_modules.git 956a7dd4b22c25088da228b39bd5c7dba25bd1d6
           fetch_exact /tmp/a05m-dev/device-build/vendor/mediatek/kernel_modules https://github.com/rsuntk/android_kernel_samsung_a05m-vendor_modules.git 1a9bda0652b9d25088da228b39bd5c7dba25bd1d6
 
-          # 2. Apply real upstream Linux 6.6.163 -> 6.6.165 patch on top of proven a05m base
-          echo "=== Fetching upstream Linux v6.6.163 -> v6.6.165 diff ==="
+          # 2. Apply real upstream Linux 6.6.164 & 6.6.165 patches on top of proven a05m base
+          echo "=== Fetching upstream Linux 6.6.164 & 6.6.165 patches ==="
           curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/patch/?id=v6.6.164" -o /tmp/patch-6.6.164.patch
           curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/patch/?id=v6.6.165" -o /tmp/patch-6.6.165.patch
-          echo "=== Applying 6.6.164 & 6.6.165 patches (logging any skipped hunks) ==="
-          git -C /tmp/a05m-dev/device-build/kernel-6.6 apply --3way --whitespace=nowarn /tmp/patch-6.6.164.patch 2>&1 | tee /tmp/apply-164.log ||             patch -d /tmp/a05m-dev/device-build/kernel-6.6 -p1 --forward --batch --fuzz=3 < /tmp/patch-6.6.164.patch 2>&1 | tee -a /tmp/apply-164.log || true
-          git -C /tmp/a05m-dev/device-build/kernel-6.6 apply --3way --whitespace=nowarn /tmp/patch-6.6.165.patch 2>&1 | tee /tmp/apply-165.log ||             patch -d /tmp/a05m-dev/device-build/kernel-6.6 -p1 --forward --batch --fuzz=3 < /tmp/patch-6.6.165.patch 2>&1 | tee -a /tmp/apply-165.log || true
-          # Remove any .rej files after recording them so build stays clean
+          echo "=== Applying 6.6.164 & 6.6.165 patches ==="
+          git -C /tmp/a05m-dev/device-build/kernel-6.6 apply --3way --whitespace=nowarn /tmp/patch-6.6.164.patch 2>&1 | tee /tmp/apply-164.log || \
+            patch -d /tmp/a05m-dev/device-build/kernel-6.6 -p1 --forward --batch --fuzz=3 < /tmp/patch-6.6.164.patch 2>&1 | tee -a /tmp/apply-164.log || true
+          git -C /tmp/a05m-dev/device-build/kernel-6.6 apply --3way --whitespace=nowarn /tmp/patch-6.6.165.patch 2>&1 | tee /tmp/apply-165.log || \
+            patch -d /tmp/a05m-dev/device-build/kernel-6.6 -p1 --forward --batch --fuzz=3 < /tmp/patch-6.6.165.patch 2>&1 | tee -a /tmp/apply-165.log || true
           find /tmp/a05m-dev/device-build/kernel-6.6 -name '*.rej' -print -delete > /tmp/rejected-hunks.txt || true
           sed -i 's/^SUBLEVEL = .*/SUBLEVEL = 165/' /tmp/a05m-dev/device-build/kernel-6.6/Makefile
           grep '^SUBLEVEL = 165' /tmp/a05m-dev/device-build/kernel-6.6/Makefile
@@ -107,36 +101,28 @@ jobs:
           max_mhz = int(sys.argv[2])
           text = p.read_text()
           old = (
-              "	GPUOP(1000000, 95000, 105000, POSDIV_POWER_2, 1875, 0), /*  0 sign off */
-"
-              "	GPUOP(975000, 92500, 102500, POSDIV_POWER_2, 1875, 0), /*  1 */
-"
-              "	GPUOP(950000, 90000, 100000, POSDIV_POWER_2, 1875, 0), /*  2 */"
+              "\tGPUOP(1000000, 95000, 105000, POSDIV_POWER_2, 1875, 0), /*  0 sign off */\n"
+              "\tGPUOP(975000, 92500, 102500, POSDIV_POWER_2, 1875, 0), /*  1 */\n"
+              "\tGPUOP(950000, 90000, 100000, POSDIV_POWER_2, 1875, 0), /*  2 */"
           )
           assert old in text, "Stock top-3 GPUOP entries not found!"
           if max_mhz == 1050:
               new = (
-                  "	GPUOP(1050000, 97500, 107500, POSDIV_POWER_2, 1875, 0), /*  0 OC 1050 */
-"
-                  "	GPUOP(1000000, 95000, 105000, POSDIV_POWER_2, 1875, 0), /*  1 stock max */
-"
-                  "	GPUOP(950000, 90000, 100000, POSDIV_POWER_2, 1875, 0), /*  2 */"
+                  "\tGPUOP(1050000, 97500, 107500, POSDIV_POWER_2, 1875, 0), /*  0 OC 1050 */\n"
+                  "\tGPUOP(1000000, 95000, 105000, POSDIV_POWER_2, 1875, 0), /*  1 stock max */\n"
+                  "\tGPUOP(950000, 90000, 100000, POSDIV_POWER_2, 1875, 0), /*  2 */"
               )
           elif max_mhz == 1100:
               new = (
-                  "	GPUOP(1100000, 98750, 108750, POSDIV_POWER_2, 1875, 0), /*  0 OC 1100 */
-"
-                  "	GPUOP(1050000, 97500, 107500, POSDIV_POWER_2, 1875, 0), /*  1 OC 1050 */
-"
-                  "	GPUOP(1000000, 95000, 105000, POSDIV_POWER_2, 1875, 0), /*  2 stock max */"
+                  "\tGPUOP(1100000, 98750, 108750, POSDIV_POWER_2, 1875, 0), /*  0 OC 1100 */\n"
+                  "\tGPUOP(1050000, 97500, 107500, POSDIV_POWER_2, 1875, 0), /*  1 OC 1050 */\n"
+                  "\tGPUOP(1000000, 95000, 105000, POSDIV_POWER_2, 1875, 0), /*  2 stock max */"
               )
           elif max_mhz == 1175:
               new = (
-                  "	GPUOP(1175000, 100000, 110000, POSDIV_POWER_2, 1875, 0), /*  0 OC 1175 */
-"
-                  "	GPUOP(1100000, 98750, 108750, POSDIV_POWER_2, 1875, 0), /*  1 OC 1100 */
-"
-                  "	GPUOP(1000000, 95000, 105000, POSDIV_POWER_2, 1875, 0), /*  2 stock max */"
+                  "\tGPUOP(1175000, 100000, 110000, POSDIV_POWER_2, 1875, 0), /*  0 OC 1175 */\n"
+                  "\tGPUOP(1100000, 98750, 108750, POSDIV_POWER_2, 1875, 0), /*  1 OC 1100 */\n"
+                  "\tGPUOP(1000000, 95000, 105000, POSDIV_POWER_2, 1875, 0), /*  2 stock max */"
               )
           else:
               raise SystemExit(f"Unsupported gpu_max_mhz={max_mhz}")
