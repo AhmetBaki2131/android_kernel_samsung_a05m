@@ -227,6 +227,20 @@ jobs:
           PY
           fi
 
+          # Generate temporary RSA-4096 module signing key required by MTK Kleaf build (never uploaded)
+          MTK_KEY="/tmp/a05m-dev/device-build/kernel/kernel_device_modules-6.6/certs/mtk_signing_key.pem"
+          mkdir -p "$(dirname "$MTK_KEY")"
+          (
+            umask 077
+            TMP_K="$(mktemp -d)"
+            trap 'rm -rf "$TMP_K"' EXIT
+            openssl req -new -newkey rsa:4096 -nodes -x509 -sha256 -days 3650 \
+              -subj '/CN=A05m private CI module signing/' \
+              -keyout "$TMP_K/key.pem" -out "$TMP_K/cert.pem" >/dev/null 2>&1
+            cat "$TMP_K/key.pem" "$TMP_K/cert.pem" > "$MTK_KEY"
+            chmod 600 "$MTK_KEY"
+          )
+
           # Remove previous GKI out/ dir (contains out/source symlink that causes Bazel infinite loop!)
           rm -rf "$GITHUB_WORKSPACE/out"
           ln -s "$GITHUB_WORKSPACE" /tmp/a05m-dev/device-build/kernel-6.6
