@@ -227,6 +227,16 @@ jobs:
           PY
           fi
 
+          # Remove previous GKI out/ dir and copy as a REAL directory (not symlink!) so relative paths resolve inside device-build
+          rm -rf "$GITHUB_WORKSPACE/out" /tmp/a05m-dev/device-build/kernel-6.6
+          cp -a "$GITHUB_WORKSPACE" /tmp/a05m-dev/device-build/kernel-6.6
+          rm -rf /tmp/a05m-dev/device-build/kernel-6.6/.git
+
+          # Apply repo's own proven signing-path & strip_modules repair script from main
+          git -C "$GITHUB_WORKSPACE" fetch --no-tags --depth=1 origin main
+          git -C "$GITHUB_WORKSPACE" show origin/main:scripts/a05m-repair-signing-path.py > /tmp/a05m-repair-signing-path.py
+          python3 /tmp/a05m-repair-signing-path.py /tmp/a05m-dev/device-build
+
           # Generate temporary RSA-4096 module signing key required by MTK Kleaf build (never uploaded)
           MTK_KEY="/tmp/a05m-dev/device-build/kernel/kernel_device_modules-6.6/certs/mtk_signing_key.pem"
           mkdir -p "$(dirname "$MTK_KEY")"
@@ -240,10 +250,6 @@ jobs:
             cat "$TMP_K/key.pem" "$TMP_K/cert.pem" > "$MTK_KEY"
             chmod 600 "$MTK_KEY"
           )
-
-          # Remove previous GKI out/ dir (contains out/source symlink that causes Bazel infinite loop!)
-          rm -rf "$GITHUB_WORKSPACE/out"
-          ln -s "$GITHUB_WORKSPACE" /tmp/a05m-dev/device-build/kernel-6.6
           cd /tmp/a05m-dev/device-build
           aria2c --check-integrity=true --checksum=sha-256=3d6c722222b63cd5b9b5531938ff513dff0e75b2d8ee88da4d8b1028d07a9456 -o toolchains.tar.gz_00 https://github.com/rsuntk/files/releases/download/a05m-tc/toolchains.tar.gz_00
           aria2c --check-integrity=true --checksum=sha-256=66b3a2b68c5120e8809ebcbb35c239589133c1304e04422a14ac69a27170e7d4 -o toolchains.tar.gz_01 https://github.com/rsuntk/files/releases/download/a05m-tc/toolchains.tar.gz_01
