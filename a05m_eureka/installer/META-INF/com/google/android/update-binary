@@ -1,0 +1,157 @@
+#!/sbin/sh
+# A05m Eureka-Inspired Interactive TWRP / OrangeFox Installer
+# Multi-option Volume-Key Menu: VOL+ = Next Option | VOL- = Confirm (12s timeout = default)
+
+OUTFD="$2"
+ZIPFILE="$3"
+WORK_DIR="${A05M_TEST_WORK:-/tmp/a05m_eureka_inst}"
+ADB_DIR="${A05M_TEST_ADB:-/data/adb}"
+EUREKA_DIR="$ADB_DIR/a05m_eureka"
+SERVICE_D="$ADB_DIR/service.d"
+NON_INTERACTIVE="${A05M_NON_INTERACTIVE:-0}"
+
+ui_print() {
+    if [ -n "$OUTFD" ] && [ -e "/proc/self/fd/$OUTFD" ]; then
+        echo "ui_print $1" > "/proc/self/fd/$OUTFD"
+        echo "ui_print" > "/proc/self/fd/$OUTFD"
+    else
+        echo "$1"
+    fi
+}
+
+abort() {
+    rm -rf "$WORK_DIR" 2>/dev/null || true
+    ui_print "HATA: $1"
+    exit 1
+}
+
+# Multi-option selector:
+#   choose_menu "Title" "opt1" "opt2" "opt3" ...
+#   Sets global CHOSEN to the selected option string.
+#   VOL+ cycles to next option; VOL- confirms current option.
+choose_menu() {
+    TITLE="$1"
+    shift
+    COUNT="$#"
+    IDX=1
+    ui_print "-----------------------------------------"
+    ui_print "$TITLE"
+    ui_print "  (SES+ : Degistir | SES- : Onayla | 12sn: Varsayilan)"
+
+    # Print all choices once
+    i=1
+    for opt in "$@"; do
+        ui_print "  [$i] $opt"
+        i=$((i + 1))
+    done
+
+    get_nth() {
+        N="$1"
+        shift
+        k=1
+        for o in "$@"; do
+            if [ "$k" -eq "$N" ]; then
+                echo "$o"
+                return 0
+            fi
+            k=$((k + 1))
+        done
+    }
+
+    CHOSEN=$(get_nth "$IDX" "$@")
+    ui_print "  Secili: [$IDX/$COUNT] $CHOSEN"
+
+    if [ "$NON_INTERACTIVE" = "1" ] || ! command -v getevent >/dev/null 2>&1 || ! command -v timeout >/dev/null 2>&1; then
+        ui_print "  -> Onaylandi: $CHOSEN"
+        return 0
+    fi
+
+    while true; do
+        KEY=$(timeout 12 getevent -lqc 1 2>/dev/null | grep -E "KEY_VOLUMEUP|KEY_VOLUMEDOWN" | head -n 1)
+        case "$KEY" in
+            *KEY_VOLUMEUP*)
+                IDX=$((IDX + 1))
+                [ "$IDX" -gt "$COUNT" ] && IDX=1
+                CHOSEN=$(get_nth "$IDX" "$@")
+                ui_print "  Secili: [$IDX/$COUNT] $CHOSEN"
+                ;;
+            *KEY_VOLUMEDOWN*|*)
+                ui_print "  -> Onaylandi: $CHOSEN"
+                return 0
+                ;;
+        esac
+    done
+}
+
+ui_print "========================================="
+ui_print "  A05m Eureka-Inspired Kernel Installer  "
+ui_print "  SM-A055F (MT6768) | 6.6.165 | SukiSU   "
+ui_print "========================================="
+
+[ -f "$ZIPFILE" ] || abort "ZIP dosyasi bulunamadi: $ZIPFILE"
+command -v unzip >/dev/null 2>&1 || abort "unzip araci bulunamadi!"
+
+rm -rf "$WORK_DIR"
+mkdir -p "$WORK_DIR" "$EUREKA_DIR/profiles" "$SERVICE_D"
+
+ui_print "Kurulum dosyalari cikartiliyor..."
+unzip -oq "$ZIPFILE" "config/*" -d "$WORK_DIR" || abort "config dosyalari cikartilamadi!"
+cp -f "$WORK_DIR/config/a05m_eureka_apply.sh" "$EUREKA_DIR/a05m_eureka_apply.sh"
+cp -f "$WORK_DIR/config/profiles/"*.conf "$EUREKA_DIR/profiles/"
+chmod 0755 "$EUREKA_DIR/a05m_eureka_apply.sh"
+chmod 0644 "$EUREKA_DIR/profiles/"*.conf
+
+if [ -f "$EUREKA_DIR/eureka_a05m.conf" ]; then
+    cp -f "$EUREKA_DIR/eureka_a05m.conf" "$EUREKA_DIR/eureka_a05m.conf.bak"
+    ui_print "Mevcut ayarlar yedeklendi: eureka_a05m.conf.bak"
+fi
+
+# 1. Profile (4 options)
+choose_menu "[1/5] Profil Secimi:" "balanced" "performance" "battery" "gaming"
+PROFILE="$CHOSEN"
+
+# 2. Charging Mode (3 options)
+choose_menu "[2/5] Sarj Modu:" "normal" "cool" "bypass"
+CHG="$CHOSEN"
+
+# 3. I/O Scheduler (3 options)
+choose_menu "[3/5] I/O Scheduler:" "mq-deadline" "kyber" "bfq"
+IOS="$CHOSEN"
+
+# 4. TCP Congestion Control (3 options)
+choose_menu "[4/5] TCP Algoritmasi:" "bbr" "cubic" "westwood"
+TCP="$CHOSEN"
+
+# 5. Touch Boost (2 options)
+choose_menu "[5/5] MTK Touch Boost:" "1 (Acik)" "0 (Kapali)"
+case "$CHOSEN" in
+    0*) TB="0" ;;
+    *)  TB="1" ;;
+esac
+
+# Write merged configuration
+cp -f "$EUREKA_DIR/profiles/${PROFILE}.conf" "$EUREKA_DIR/eureka_a05m.conf"
+sed -i "s|^CHARGING_MODE=.*|CHARGING_MODE=\"$CHG\"|" "$EUREKA_DIR/eureka_a05m.conf"
+sed -i "s|^IO_SCHED=.*|IO_SCHED=\"$IOS\"|" "$EUREKA_DIR/eureka_a05m.conf"
+sed -i "s|^TCP_CONG=.*|TCP_CONG=\"$TCP\"|" "$EUREKA_DIR/eureka_a05m.conf"
+sed -i "s|^TOUCH_BOOST=.*|TOUCH_BOOST=\"$TB\"|" "$EUREKA_DIR/eureka_a05m.conf"
+chmod 0644 "$EUREKA_DIR/eureka_a05m.conf"
+
+# Install KSU/SukiSU service.d boot hook
+cat << 'EOF' > "$SERVICE_D/99_a05m_eureka.sh"
+#!/system/bin/sh
+while [ "$(getprop sys.boot_completed)" != "1" ]; do
+    sleep 2
+done
+sleep 3
+[ -x /data/adb/a05m_eureka/a05m_eureka_apply.sh ] && /data/adb/a05m_eureka/a05m_eureka_apply.sh apply
+EOF
+chmod 0755 "$SERVICE_D/99_a05m_eureka.sh"
+
+rm -rf "$WORK_DIR"
+ui_print "========================================="
+ui_print "  KURULUM TAMAMLANDI!                    "
+ui_print "  Profil: $PROFILE | Sarj: $CHG          "
+ui_print "  I/O: $IOS | TCP: $TCP | Touch: $TB     "
+ui_print "========================================="
+exit 0
