@@ -1,0 +1,353 @@
+name: Build Efficiency+ 6.6.165 Full Kernel + DTB + DLKM + APK (a05m)
+
+on:
+  workflow_dispatch:
+    inputs:
+      localversion:
+        description: 'LOCALVERSION suffix'
+        required: false
+        default: '-EfficiencyPlus-a05m-4k'
+      gpu_max_mhz:
+        description: 'Max selectable GPU frequency in gpufreq_mt6768.h (MHz)'
+        required: false
+        default: '1100'
+        type: choice
+        options:
+          - '1000'
+          - '1050'
+          - '1100'
+          - '1175'
+      enable_ksu:
+        description: 'Enable SukiSU Nova 35000 + KPM'
+        required: false
+        default: true
+        type: boolean
+      enable_susfs:
+        description: 'Enable SUSFS v2.3.0'
+        required: false
+        default: true
+        type: boolean
+      enable_thin_lto:
+        description: 'Enable Clang ThinLTO'
+        required: false
+        default: true
+        type: boolean
+      build_device_modules_and_dlkm:
+        description: 'Build MTK device modules (gpufreq/cpufreq), DTB/DTBO, system_dlkm & vendor_dlkm'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: a05m-efficiency-plus-6.6.165
+  cancel-in-progress: false
+
+jobs:
+  build-kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+
+    steps:
+      - name: Check out editable 6.6.165 source directly from this branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            aria2 bc bison build-essential ccache clang cpio curl erofs-utils flex git \
+            kmod libelf-dev libssl-dev lld llvm make openssl pahole patch perl \
+            python-is-python3 python3 rsync tar unzip xz-utils zip zlib1g-dev zstd
+
+      - name: Configure & Build 6.6.165 GKI Image.gz directly from branch source
+        shell: bash
+        env:
+          TARGET_LOCALVERSION: ${{ inputs.localversion || '-EfficiencyPlus-a05m-4k' }}
+          ENABLE_KSU: ${{ inputs.enable_ksu != false && '1' || '0' }}
+          ENABLE_SUSFS: ${{ inputs.enable_susfs != false && '1' || '0' }}
+          ENABLE_THIN_LTO: ${{ inputs.enable_thin_lto != false && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          test "$(sed -n 's/^SUBLEVEL = //p' Makefile)" = "165"
+          export ARCH=arm64
+          export LLVM=1
+          export LLVM_IAS=1
+          export KBUILD_BUILD_USER=ahtjari
+          export KBUILD_BUILD_HOST=EfficiencyPlus
+
+          ccache -M 8G
+          make O=out gki_defconfig
+
+          if [ "$ENABLE_KSU" = "1" ]; then
+            scripts/config --file out/.config --enable KSU
+            scripts/config --file out/.config --enable KPM
+          fi
+          if [ "$ENABLE_SUSFS" = "1" ]; then
+            scripts/config --file out/.config --enable KSU_SUSFS
+          fi
+
+          # Runtime-selectable CPU governors + cpufreq frequency control
+          scripts/config --file out/.config --enable CPU_FREQ_GOV_SCHEDUTIL
+          scripts/config --file out/.config --enable CPU_FREQ_DEFAULT_GOV_SCHEDUTIL
+          scripts/config --file out/.config --enable CPU_FREQ_GOV_PERFORMANCE
+          scripts/config --file out/.config --enable CPU_FREQ_GOV_POWERSAVE
+          scripts/config --file out/.config --enable CPU_FREQ_GOV_CONSERVATIVE
+          scripts/config --file out/.config --enable CPU_FREQ_GOV_ONDEMAND
+          scripts/config --file out/.config --enable CPU_FREQ_GOV_USERSPACE
+          scripts/config --file out/.config --enable ENERGY_MODEL
+          scripts/config --file out/.config --enable PREEMPT
+          scripts/config --file out/.config --enable HZ_300
+
+          if [ "$ENABLE_THIN_LTO" = "1" ]; then
+            scripts/config --file out/.config --disable LTO_NONE
+            scripts/config --file out/.config --disable LTO_CLANG_FULL
+            scripts/config --file out/.config --enable LTO_CLANG_THIN
+          fi
+
+          # ZRAM (zstd default + lz4 + lzo)
+          scripts/config --file out/.config --enable CRYPTO_ZSTD
+          scripts/config --file out/.config --enable ZSTD_COMPRESS
+          scripts/config --file out/.config --enable ZSTD_DECOMPRESS
+          scripts/config --file out/.config --enable CRYPTO_LZ4
+          scripts/config --file out/.config --enable CRYPTO_LZO
+          scripts/config --file out/.config --enable ZRAM_DEF_COMP_ZSTD
+
+          # Eureka-adapted TCP + WireGuard + TTL/HL + NTFS3/exFAT/CIFS
+          scripts/config --file out/.config --enable TCP_CONG_ADVANCED
+          scripts/config --file out/.config --enable TCP_CONG_BBR
+          scripts/config --file out/.config --enable TCP_CONG_CUBIC
+          scripts/config --file out/.config --enable TCP_CONG_WESTWOOD
+          scripts/config --file out/.config --enable TCP_CONG_BIC
+          scripts/config --file out/.config --enable TCP_CONG_HTCP
+          scripts/config --file out/.config --enable TCP_CONG_VEGAS
+          scripts/config --file out/.config --enable TCP_CONG_VENO
+          scripts/config --file out/.config --enable TCP_CONG_HYBLA
+          scripts/config --file out/.config --enable DEFAULT_BBR
+          scripts/config --file out/.config --set-str DEFAULT_TCP_CONG "bbr"
+          scripts/config --file out/.config --enable NET_SCH_FQ
+          scripts/config --file out/.config --enable WIREGUARD
+          scripts/config --file out/.config --enable IP_NF_TARGET_TTL
+          scripts/config --file out/.config --enable IP6_NF_TARGET_HL
+          scripts/config --file out/.config --enable NETFILTER_XT_TARGET_HL
+          scripts/config --file out/.config --enable NTFS3_FS
+          scripts/config --file out/.config --enable EXFAT_FS
+          scripts/config --file out/.config --enable CIFS
+
+          # Block I/O schedulers
+          scripts/config --file out/.config --enable MQ_IOSCHED_DEADLINE
+          scripts/config --file out/.config --enable MQ_IOSCHED_KYBER
+          scripts/config --file out/.config --enable IOSCHED_BFQ
+
+          # Cleanliness + pstore
+          scripts/config --file out/.config --disable SLUB_DEBUG
+          scripts/config --file out/.config --enable PSTORE
+          scripts/config --file out/.config --enable PSTORE_RAM
+          scripts/config --file out/.config --disable WERROR
+          scripts/config --file out/.config --disable LOCALVERSION_AUTO
+          scripts/config --file out/.config --set-str LOCALVERSION "$TARGET_LOCALVERSION"
+
+          make O=out olddefconfig
+          make O=out LOCALVERSION="" prepare
+
+          krel="$(make -s O=out LOCALVERSION="" kernelrelease)"
+          echo "KERNEL_RELEASE=$krel" | tee -a "$GITHUB_ENV"
+          test "$krel" = "6.6.165${TARGET_LOCALVERSION}"
+
+          {
+            echo "kernelrelease=$krel"
+            echo "gpu_max_mhz=${{ inputs.gpu_max_mhz || '1100' }}"
+            grep -E '^CONFIG_(KSU|KPM|KSU_SUSFS|LTO_CLANG_THIN|CPU_FREQ_GOV_|CPU_FREQ_DEFAULT_GOV_|ENERGY_MODEL|ZRAM_DEF_COMP_|TCP_CONG_|DEFAULT_BBR|DEFAULT_TCP_CONG|WIREGUARD|IP_NF_TARGET_TTL|NTFS3_FS|EXFAT_FS|CIFS|MQ_IOSCHED_|IOSCHED_BFQ|SLUB_DEBUG|PSTORE_RAM)=' out/.config || true
+          } | tee /tmp/FEATURES_SUMMARY.txt
+
+          make O=out LOCALVERSION="" -j"$(nproc)" headers_install || true
+          make O=out LOCALVERSION="" -j"$(nproc)" Image.gz 2>&1 | tee /tmp/kernel-build.log
+
+          test -s out/arch/arm64/boot/Image.gz
+          cp out/arch/arm64/boot/Image.gz /tmp/Image.gz
+          cp out/.config /tmp/a05m-6.6.165-efficiency-plus.config
+
+      - name: Build MTK DTB / DTBO + device modules (gpufreq OPP + vendor_dlkm)
+        if: ${{ inputs.build_device_modules_and_dlkm != false }}
+        shell: bash
+        env:
+          GPU_MAX_MHZ: ${{ inputs.gpu_max_mhz || '1100' }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/a05m-dev
+          fetch_pinned() {
+            local path="$1" url="$2" rev="$3"
+            git init "$path"
+            git -C "$path" fetch --no-tags --depth=1 "$url" "$rev"
+            git -C "$path" checkout --detach FETCH_HEAD
+          }
+          fetch_pinned /tmp/a05m-dev/device-build https://github.com/samsung-a05m/android_kernel_samsung_a05m-rootdir.git 17023adc7ab20b36e49519089b98cac1079ed867
+          fetch_pinned /tmp/a05m-dev/device-build/kernel/kernel_device_modules-6.6 https://github.com/rsuntk/android_kernel_samsung_a05m-device_modules.git 956a7dd4b22c25088da228b39bd5c7dba25bd1d6
+          fetch_pinned /tmp/a05m-dev/device-build/vendor/mediatek/kernel_modules https://github.com/rsuntk/android_kernel_samsung_a05m-vendor_modules.git 1a9bda0652b9d228b51fd191af55b67090cf23e3
+
+          GPU_HDR="/tmp/a05m-dev/device-build/kernel/kernel_device_modules-6.6/drivers/gpu/mediatek/gpufreq/v2_legacy/include/gpufreq_mt6768.h"
+          if [ "$GPU_MAX_MHZ" != "1000" ] && [ -f "$GPU_HDR" ]; then
+            python3 - "$GPU_HDR" "$GPU_MAX_MHZ" <<'PY'
+          import sys, pathlib
+          p = pathlib.Path(sys.argv[1])
+          max_mhz = int(sys.argv[2])
+          text = p.read_text()
+          old = (
+              "\tGPUOP(1000000, 95000, 105000, POSDIV_POWER_2, 1875, 0), /*  0 sign off */\n"
+              "\tGPUOP(975000, 92500, 102500, POSDIV_POWER_2, 1875, 0), /*  1 */\n"
+              "\tGPUOP(950000, 90000, 100000, POSDIV_POWER_2, 1875, 0), /*  2 */"
+          )
+          assert old in text, "Stock top-3 GPUOP entries not found!"
+          if max_mhz == 1050:
+              new = (
+                  "\tGPUOP(1050000, 97500, 107500, POSDIV_POWER_2, 1875, 0), /*  0 OC 1050 */\n"
+                  "\tGPUOP(1000000, 95000, 105000, POSDIV_POWER_2, 1875, 0), /*  1 stock max */\n"
+                  "\tGPUOP(950000, 90000, 100000, POSDIV_POWER_2, 1875, 0), /*  2 */"
+              )
+          elif max_mhz == 1100:
+              new = (
+                  "\tGPUOP(1100000, 98750, 108750, POSDIV_POWER_2, 1875, 0), /*  0 OC 1100 */\n"
+                  "\tGPUOP(1050000, 97500, 107500, POSDIV_POWER_2, 1875, 0), /*  1 OC 1050 */\n"
+                  "\tGPUOP(1000000, 95000, 105000, POSDIV_POWER_2, 1875, 0), /*  2 stock max */"
+              )
+          elif max_mhz == 1175:
+              new = (
+                  "\tGPUOP(1175000, 100000, 110000, POSDIV_POWER_2, 1875, 0), /*  0 OC 1175 */\n"
+                  "\tGPUOP(1100000, 98750, 108750, POSDIV_POWER_2, 1875, 0), /*  1 OC 1100 */\n"
+                  "\tGPUOP(1000000, 95000, 105000, POSDIV_POWER_2, 1875, 0), /*  2 stock max */"
+              )
+          else:
+              raise SystemExit(f"Unsupported gpu_max_mhz={max_mhz}")
+          p.write_text(text.replace(old, new, 1))
+          print(f"PATCHED gpufreq_mt6768.h -> max {max_mhz} MHz (32 OPP slots preserved)")
+          PY
+          fi
+
+          ln -s "$GITHUB_WORKSPACE" /tmp/a05m-dev/device-build/kernel-6.6
+          cd /tmp/a05m-dev/device-build
+          aria2c --check-integrity=true --checksum=sha-256=3d6c722222b63cd5b9b5531938ff513dff0e75b2d8ee88da4d8b1028d07a9456 -o toolchains.tar.gz_00 https://github.com/rsuntk/files/releases/download/a05m-tc/toolchains.tar.gz_00
+          aria2c --check-integrity=true --checksum=sha-256=66b3a2b68c5120e8809ebcbb35c239589133c1304e04422a14ac69a27170e7d4 -o toolchains.tar.gz_01 https://github.com/rsuntk/files/releases/download/a05m-tc/toolchains.tar.gz_01
+          cat toolchains.tar.gz_00 toolchains.tar.gz_01 | tar -xzf -
+          rm -f toolchains.tar.gz_00 toolchains.tar.gz_01
+
+          bash build_kernel.sh 2>&1 | tee /tmp/device-modules-build.log || true
+
+          mkdir -p /tmp/dev-out
+          find out dist bazel-bin -type f \( -name "*.dtb" -o -name "*.dtbo" -o -name "dtbo.img" -o -name "dtb.img" -o -name "*.ko" -o -name "*dlkm*.img" \) -exec cp -f {} /tmp/dev-out/ \; 2>/dev/null || true
+          ls -lh /tmp/dev-out/ | head -n 40
+
+      - name: Collect artifacts
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p artifacts/dev-out
+          cp -f /tmp/Image.gz artifacts/ 2>/dev/null || true
+          cp -f /tmp/a05m-6.6.165-efficiency-plus.config artifacts/ 2>/dev/null || true
+          cp -f /tmp/FEATURES_SUMMARY.txt artifacts/ 2>/dev/null || true
+          cp -f /tmp/kernel-build.log artifacts/ 2>/dev/null || true
+          cp -f /tmp/device-modules-build.log artifacts/ 2>/dev/null || true
+          cp -a /tmp/dev-out/. artifacts/dev-out/ 2>/dev/null || true
+          sha256sum artifacts/* > artifacts/SHA256SUMS 2>/dev/null || true
+          ls -la artifacts/
+
+      - name: Upload kernel + DTB + DLKM artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a05m-6.6.165-efficiency-plus-full
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+
+  build-manager-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out efficiency-plus-6.6.165 branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Build & sign A05m_EfficiencyPlus_Manager.apk + Config Installer ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          BT="$(ls -d "$SDK"/build-tools/* | sort -V | tail -n 1)"
+          PLAT="$(ls -d "$SDK"/platforms/android-* | sort -V | tail -n 1)"
+
+          mkdir -p apk_out/obj apk_out/dex
+          "$BT/aapt2" link \
+            -I "$PLAT/android.jar" \
+            --manifest a05m_eureka/app/AndroidManifest.xml \
+            -o apk_out/unsigned.apk
+
+          javac -source 11 -target 11 \
+            -classpath "$PLAT/android.jar" \
+            -d apk_out/obj \
+            a05m_eureka/app/src/com/a05m/efficiency/MainActivity.java
+
+          "$BT/d8" --min-api 29 --lib "$PLAT/android.jar" \
+            --output apk_out/dex \
+            $(find apk_out/obj -name '*.class')
+
+          cd apk_out/dex && zip -j ../unsigned.apk classes.dex && cd ../..
+          "$BT/zipalign" -f -p 4 apk_out/unsigned.apk apk_out/aligned.apk
+
+          keytool -genkeypair -noprompt \
+            -keystore apk_out/release.jks \
+            -alias a05m_efficiency \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass a05m1234 -keypass a05m1234 \
+            -dname "CN=ahtjari, O=A05m EfficiencyPlus, C=TR"
+
+          "$BT/apksigner" sign \
+            --ks apk_out/release.jks \
+            --ks-key-alias a05m_efficiency \
+            --ks-pass pass:a05m1234 \
+            --key-pass pass:a05m1234 \
+            --out apk_out/A05m_EfficiencyPlus_Manager.apk \
+            apk_out/aligned.apk
+
+          "$BT/apksigner" verify --verbose apk_out/A05m_EfficiencyPlus_Manager.apk
+
+          python3 - <<'PY'
+          import zipfile, os
+          base = "a05m_eureka"
+          out = "apk_out/A05m_Eureka_Config_Installer.zip"
+          with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for rel, mode in [
+                  ("installer/META-INF/com/google/android/update-binary", 0o755),
+                  ("installer/META-INF/com/google/android/updater-script", 0o644),
+                  ("config/a05m_eureka_apply.sh", 0o755),
+                  ("config/profiles/balanced.conf", 0o644),
+                  ("config/profiles/battery.conf", 0o644),
+                  ("config/profiles/performance.conf", 0o644),
+                  ("config/profiles/gaming.conf", 0o644),
+                  ("COMPATIBILITY_REPORT.md", 0o644),
+                  ("INSTALL_AND_RECOVERY.md", 0o644),
+              ]:
+                  src = os.path.join(base, rel)
+                  arc = rel[len("installer/"):] if rel.startswith("installer/") else rel
+                  zi = zipfile.ZipInfo.from_file(src, arc)
+                  zi.external_attr = mode << 16
+                  with open(src, "rb") as f:
+                      zf.writestr(zi, f.read())
+          with zipfile.ZipFile(out, "r") as zf:
+              assert zf.testzip() is None
+          print("PACKAGED:", out)
+          PY
+
+      - name: Upload Manager APK & Interactive Config Installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: a05m-efficiency-plus-manager-apk
+          path: |
+            apk_out/A05m_EfficiencyPlus_Manager.apk
+            apk_out/A05m_Eureka_Config_Installer.zip
+          retention-days: 14
